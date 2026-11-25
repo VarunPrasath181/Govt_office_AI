@@ -35,12 +35,18 @@ def show_domain(key):
     st.button("← All services", on_click=ui.go, args=("home",))
     st.subheader(f"{d['icon']} {d['title']}")
     st.write(d["desc"])
+    if d.get("govt_action"):
+        st.info(f"**What the government does:** {d['govt_action']}")
     for sid, s in SCHEMES.items():
         if s["domain"] != key:
             continue
         with st.container(border=True):
             st.markdown(f"**{s['title']}**")
             st.write(s["summary"])
+            if s.get("govt_action"):
+                st.caption(f"Government action: {s['govt_action']}")
+            st.caption("Eligibility: " + "  ·  ".join(r["msg"] for r in s["rules"]))
+            st.caption(f"Status: {s.get('status', 'Active')}")
             st.caption(f"Benefit: {s['benefit']}  ·  Documents needed: "
                        + ", ".join(DOCS[x]["label"] for x in s["docs"]))
             st.button("Apply now", key=f"apply_{sid}", type="primary", on_click=ui.go,
