@@ -31,6 +31,9 @@ DOCS = {
     "photo": {"label": "Passport-size Photograph", "provides": []},
     "caste_certificate": {"label": "Caste / Community Certificate", "provides": []},
     "birth_record": {"label": "Birth Record / Hospital Certificate", "provides": []},
+    "bank_passbook": {"label": "Aadhaar-linked Bank Passbook", "provides": []},
+    "school_tc": {"label": "School Transfer / Study Certificate (Class 6-12)", "provides": []},
+    "admission_proof": {"label": "College Admission Proof / Fee Receipt", "provides": []},
 }
 
 
@@ -100,6 +103,29 @@ SCHEMES = {
             rule("income", "<=", 800000, "Annual family income must not exceed ₹8,00,000"),
             rule("marks", ">=", 80, "Qualifying examination marks must be at least 80%"),
             rule("college_admission", "==", "Yes", "A recognised college admission is required"),
+        ],
+    },
+    "pudhumai-penn": {
+        "domain": "education", "code": "PPN",
+        "title": "Pudhumai Penn (Moovalur Ramamirtham Higher Education Assurance Scheme)",
+        "summary": "Monthly support for girls from Tamil Nadu government schools who go on to higher education.",
+        "benefit": "₹1,000 per month, paid by direct bank transfer",
+        "status": "Active",
+        "govt_action": "The Tamil Nadu government pays eligible girl students monthly through Aadhaar-linked bank accounts, with applications routed through their colleges.",
+        "docs": ["aadhaar", "bank_passbook", "school_tc", "admission_proof"],
+        "fields": [pick("gender", "Gender", ["Female", "Male", "Other"]),
+                   pick("tn_resident", "Resident of Tamil Nadu?", ["Yes", "No"]),
+                   pick("govt_school", "Studied Class 6 to 12 in a government school?", ["Yes", "No"]),
+                   pick("course", "Course", ["UG degree", "Diploma", "ITI", "Postgraduate", "Other"]),
+                   pick("first_degree", "Is this your first undergraduate degree / diploma / ITI?", ["Yes", "No"]),
+                   pick("study_mode", "Mode of study", ["Regular", "Distance / open university"])],
+        "rules": [
+            rule("gender", "==", "Female", "Applicant must be a female student"),
+            rule("tn_resident", "==", "Yes", "Applicant must be a resident of Tamil Nadu"),
+            rule("govt_school", "==", "Yes", "Must have studied Class 6 to 12 in a government school"),
+            rule("course", "in", ["UG degree", "Diploma", "ITI"], "Course must be a UG degree, diploma or ITI"),
+            rule("first_degree", "==", "Yes", "Must be pursuing the first undergraduate degree / diploma / ITI"),
+            rule("study_mode", "==", "Regular", "Distance and open-university courses are not covered"),
         ],
     },
     "medical-assistance": {
