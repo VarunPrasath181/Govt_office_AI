@@ -2,10 +2,16 @@ import streamlit as st
 
 import ui
 from apply_page import show_apply
+from officer_dashboard import show_officer_dashboard
 from backend.schemes import DOCS, DOMAINS, SCHEMES
 
 st.set_page_config(page_title="Digital Governance Portal", page_icon="🏛️", layout="wide")
 ui.header()
+st.button(
+    "🏛️ Officer Dashboard",
+    on_click=ui.go,
+    args=("officer",)
+)
 st.session_state.setdefault("view", "home")
 
 
@@ -52,12 +58,17 @@ def show_domain(key):
             st.button("Apply now", key=f"apply_{sid}", type="primary", on_click=ui.go,
                       args=("apply",), kwargs={"scheme": sid})
 
-
 view = st.session_state.view
+
 if view == "domain":
     show_domain(st.session_state.domain)
+
 elif view == "apply":
     show_apply(st.session_state.scheme)
+
+elif view == "officer":
+    show_officer_dashboard()
+
 else:
     show_home()
 
