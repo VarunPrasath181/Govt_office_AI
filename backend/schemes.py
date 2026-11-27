@@ -34,6 +34,8 @@ DOCS = {
     "bank_passbook": {"label": "Aadhaar-linked Bank Passbook", "provides": []},
     "school_tc": {"label": "School Transfer / Study Certificate (Class 6-12)", "provides": []},
     "admission_proof": {"label": "College Admission Proof / Fee Receipt", "provides": []},
+    "ration_card": {"label": "Family / Ration Card", "provides": []},
+    "self_declaration": {"label": "Self-declaration Form (head of family)", "provides": []},
 }
 
 
@@ -126,6 +128,38 @@ SCHEMES = {
             rule("course", "in", ["UG degree", "Diploma", "ITI"], "Course must be a UG degree, diploma or ITI"),
             rule("first_degree", "==", "Yes", "Must be pursuing the first undergraduate degree / diploma / ITI"),
             rule("study_mode", "==", "Regular", "Distance and open-university courses are not covered"),
+        ],
+    },
+    "cmchis": {
+        "domain": "health", "code": "CMC",
+        "title": "Chief Minister's Comprehensive Health Insurance Scheme (CMCHIS)",
+        "summary": "Cashless treatment at empanelled government and private hospitals for low-income Tamil Nadu families.",
+        "benefit": "Up to ₹5,00,000 per family per year (an increase to ₹25 lakh was announced in Aug 2026; start date awaited)",
+        "status": "Active",
+        "govt_action": "The Tamil Nadu government pays empanelled hospitals directly through an insurer, so eligible families receive cashless treatment.",
+        "docs": ["aadhaar", "income_certificate", "ration_card", "self_declaration"],
+        "fields": [pick("tn_resident", "Resident of Tamil Nadu?", ["Yes", "No"]),
+                   pick("on_ration_card", "Is your name listed on the family (ration) card?", ["Yes", "No"]),
+                   INCOME],
+        "rules": [
+            rule("tn_resident", "==", "Yes", "Applicant must be a resident of Tamil Nadu"),
+            rule("on_ration_card", "==", "Yes", "Applicant's name must be listed on the family card"),
+            rule("income", "<=", 120000, "Annual family income must not exceed ₹1,20,000"),
+        ],
+    },
+    "cm-elderly-health": {
+        "domain": "health", "code": "ELD",
+        "title": "Chief Minister's Elderly Health Insurance Scheme",
+        "summary": "Health insurance for senior citizens aged 70 and above in Tamil Nadu, with no income limit.",
+        "benefit": "Cashless hospital treatment; cover amount and packages awaiting official notification",
+        "status": "Announced Aug 2026 - enrolment guidelines awaited",
+        "govt_action": "The Tamil Nadu government extends health insurance to senior citizens aged 70+ regardless of income, through the state's health insurance programme.",
+        "docs": ["aadhaar", "address_proof"],
+        "fields": [num("age", "Age", 40, 110, 72),
+                   pick("tn_resident", "Resident of Tamil Nadu?", ["Yes", "No"])],
+        "rules": [
+            rule("age", ">=", 70, "Age must be 70 or above"),
+            rule("tn_resident", "==", "Yes", "Applicant must be a resident of Tamil Nadu"),
         ],
     },
     "medical-assistance": {
