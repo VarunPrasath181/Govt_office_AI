@@ -7,3 +7,4 @@ rapidocr-onnxruntime
 pytesseract
 # For running tests:  python -m pytest tests -q
 pytest
+reportlab
