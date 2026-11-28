@@ -1,0 +1,9 @@
+# Optional extras so the app can read scanned PDFs and photos of documents (OCR).
+# Install with:  pip install -r requirements-ocr.txt
+pypdfium2
+rapidocr-onnxruntime
+# pytesseract only helps if the Tesseract program is also installed on the computer
+# (faster than rapidocr, but not required). Safe to skip.
+pytesseract
+# For running tests:  python -m pytest tests -q
+pytest
