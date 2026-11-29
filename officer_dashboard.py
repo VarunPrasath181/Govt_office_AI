@@ -228,6 +228,20 @@ def show_officer_dashboard():
     exp3.metric("Approved", export_approved)
     exp4.metric("Rejected", export_rejected)
 
+    st.subheader("📑 Export Summary")
+
+    export_total = len(filtered)
+    export_pending = len(filtered[filtered["Status"] == "Pending"])
+    export_approved = len(filtered[filtered["Status"] == "Approved"])
+    export_rejected = len(filtered[filtered["Status"] == "Rejected"])
+
+    exp1, exp2, exp3, exp4 = st.columns(4)
+
+    exp1.metric("Records", export_total)
+    exp2.metric("Pending", export_pending)
+    exp3.metric("Approved", export_approved)
+    exp4.metric("Rejected", export_rejected)
+
     csv_data = filtered.to_csv(index=False).encode("utf-8-sig")
 
     st.download_button(
