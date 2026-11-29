@@ -283,13 +283,18 @@ def process_documents_with_ai(
             raw = _call_systemone(state_text, cfg)
             d1_choice, d1_prob = _extract_systemone_answer(raw, "decision")
             name_choice, name_prob = _extract_systemone_answer(raw, "name_consistent")
-            rec = d1_choice if d1_choice in ("APPROVE", "REJECT", "NEEDS_INFO") else guardrail_verdict
-            conf = d1_prob if d1_prob is not None else guardrail_conf
+            rec = guardrail_verdict
+            if d1_choice == guardrail_verdict and d1_prob is not None:
+                conf = d1_prob
+            else:
+                conf = guardrail_conf
             notes = [
-                f"d1:3b System One decision: {rec} (p={conf:.3f})",
+                f"d1:3b System One raw choice: {d1_choice} (p={d1_prob:.3f})" if d1_prob is not None else f"d1:3b System One raw choice: {d1_choice}",
                 f"d1:3b name_consistent: {name_choice} (p={name_prob:.3f})" if name_prob is not None else f"d1:3b name_consistent: {name_choice}",
-                f"Deterministic guardrail verdict: {guardrail_verdict}",
+                f"Authoritative guardrail verdict: {guardrail_verdict}",
             ]
+            if d1_choice and d1_choice != guardrail_verdict:
+                notes.append(f"Guardrail overrode d1:3b ({d1_choice} -> {guardrail_verdict}) to enforce statutory rules.")
             base = _deterministic_explainer_fallback(
                 form_data, guardrail, digilocker_docs, raw_doc_notes, cited
             )

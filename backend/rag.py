@@ -103,7 +103,14 @@ def retrieve_guidelines(
         scored.append((score, chunk))
 
     scored.sort(key=lambda item: item[0], reverse=True)
-    return [chunk for _, chunk in scored[:top_k]]
+    top_score = scored[0][0] if scored else 0.0
+    if top_score <= 0.0:
+        return [chunk for _, chunk in scored[:1]]
+    filtered = [
+        chunk for score, chunk in scored[:top_k]
+        if score > 0.0 and score >= 0.35 * top_score
+    ]
+    return filtered or [scored[0][1]]
 
 
 def answer_guideline_question(
@@ -111,7 +118,7 @@ def answer_guideline_question(
     config: LLMConfig | None = None,
     path: Path | None = None,
 ) -> dict:
-    """Answer a citizen's question about scheme rules using RAG + LLM (with fallback)."""
+    """Answer a citizen's question about scheme rules using RAG + System One / LLM (with fallback)."""
     retrieved = retrieve_guidelines(question, top_k=3, path=path)
     citations = [
         {"section_id": c.section_id, "title": c.title, "text": c.text}
@@ -125,6 +132,47 @@ def answer_guideline_question(
         }
 
     cfg = config or LLMConfig.from_env()
+    if cfg.provider == "systemone":
+        try:
+            import json
+            import urllib.request
+
+            criteria = {
+                c.section_id: f"{c.title}: {c.text[:180]}"
+                for c in retrieved
+            }
+            body = json.dumps({
+                "model": cfg.model,
+                "state": f"Citizen question: {question}",
+                "questions": {
+                    "best_section": {
+                        "type": "choice",
+                        "instructions": "Select the official guideline section that directly answers the citizen's question.",
+                        "criteria": criteria,
+                    }
+                },
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                f"{cfg.ollama_base_url}/v1/systemone",
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=cfg.timeout_seconds) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            ans_entry = (data.get("answers") or {}).get("best_section") or {}
+            chosen_id = ans_entry.get("choice") or ans_entry.get("answer")
+            chosen = next((c for c in retrieved if c.section_id == chosen_id), retrieved[0])
+            prob = ans_entry.get("probability") or (ans_entry.get("probabilities") or {}).get(chosen.section_id)
+            conf_note = f" *(System One `{cfg.model}`, p={prob:.2f})*" if isinstance(prob, (int, float)) else ""
+            return {
+                "answer": f"Based on **{chosen.section_id} ({chosen.title})**{conf_note}:\n\n{chosen.text}",
+                "citations": [{"section_id": chosen.section_id, "title": chosen.title, "text": chosen.text}],
+                "used_fallback": False,
+            }
+        except Exception:
+            pass
+
     if cfg.provider == "ollama":
         try:
             import json

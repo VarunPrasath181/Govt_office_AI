@@ -147,7 +147,7 @@ def test_end_to_end_officer_dashboard_and_tracking(tmp_path: Path):
 
 def test_rag_retrieves_relevant_guideline_sections_and_answers():
     income_hits = retrieve_guidelines("annual family income limit expired certificate", top_k=2)
-    assert len(income_hits) == 2
+    assert len(income_hits) >= 1
     assert any("Section 3" in c.section_id for c in income_hits)
 
     qa = answer_guideline_question(
@@ -168,3 +168,36 @@ def test_rag_retrieves_relevant_guideline_sections_and_answers():
         config=LLMConfig(provider="mock"),
     )
     assert len(ai_res.cited_guidelines) >= 1
+
+
+
+def test_rag_precision_filters_unrelated_sections():
+    income_hits = retrieve_guidelines("What is the maximum annual income?", top_k=3)
+    assert len(income_hits) == 1
+    assert income_hits[0].section_id == "Section 3"
+
+
+def test_systemone_never_conflicts_with_age_guardrail(monkeypatch):
+    # Simulate d1:3b wrongly returning APPROVE for age 16 and age 26
+    monkeypatch.setattr(
+        "backend.ai_processor._call_systemone",
+        lambda state, cfg: {
+            "answers": {
+                "decision": {"choice": "APPROVE", "probability": 0.77},
+                "name_consistent": {"choice": "consistent", "probability": 0.95},
+            }
+        },
+    )
+    for bad_age in (16, 26):
+        res = process_documents_with_ai(
+            {
+                "name": "Age Edge Applicant",
+                "age": bad_age,
+                "annual_income": 100000,
+                "marks_percent": 80,
+                "documents": ["aadhaar", "income_certificate", "marksheet"],
+            },
+            config=LLMConfig(provider="systemone", model="d1:3b"),
+        )
+        assert res.recommendation == "REJECT"
+        assert any("overrode d1:3b" in note for note in res.semantic_notes)
