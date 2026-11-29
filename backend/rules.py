@@ -186,6 +186,7 @@ def check_application(
                 "cross_checks_total": 0,
                 "rules_passed": 0,
                 "rules_total": 3,
+                "calibrated_confidence": 0.80,
             },
         )
 
@@ -226,6 +227,10 @@ def check_application(
 
     rules_passed = sum(1 for c in eligibility_checks if c.passed)
     cross_passed = sum(1 for c in cross_checks if c.passed)
+    if digilocker_docs:
+        calibrated_conf = 0.97 if not failed_cross else 0.78
+    else:
+        calibrated_conf = 0.85
     summary = {
         "docs_present": len(REQUIRED_DOCS),
         "docs_total": len(REQUIRED_DOCS),
@@ -233,6 +238,7 @@ def check_application(
         "cross_checks_total": len(cross_checks),
         "rules_passed": rules_passed,
         "rules_total": len(eligibility_checks),
+        "calibrated_confidence": calibrated_conf,
     }
 
     if failed_cross:

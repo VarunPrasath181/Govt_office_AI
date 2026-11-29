@@ -6,15 +6,17 @@ import random
 
 import streamlit as st
 
+from backend import extractor as ex
 from backend.ai_processor import process_documents_with_ai
 from backend.audit import generate_receipt_text
-from backend.config import LLMConfig
+from backend.config import DEFAULT_SYSTEMONE_MODEL, LLMConfig
 from backend.digilocker import (
     DEMO_OTP,
     list_demo_citizens,
     request_otp,
     verify_otp_and_fetch,
 )
+from backend.rag import answer_guideline_question
 from backend.rules import DOC_LABELS, REQUIRED_DOCS, SCHEMES, check_application
 from backend.store import (
     ApplicationRecord,
@@ -39,7 +41,7 @@ st.markdown("""
 </style>
 <div class="banner">
   <h2>🏛️ Govt Office AI — Scholarship Portal</h2>
-  <p>DigiLocker autofill · AI document processing · Officer review &amp; status tracking</p>
+  <p>OCR + DigiLocker · RAG Guideline Interpretation · Officer Dashboard</p>
 </div>
 """, unsafe_allow_html=True)
 
@@ -57,8 +59,8 @@ def _init_state() -> None:
         "form_docs": [],
         "form_raw_notes": "",
         "last_ref_no": None,
-        "llm_provider": "ollama",
-        "llm_model": "llama3.2:3b",
+        "llm_provider": "systemone",
+        "llm_model": DEFAULT_SYSTEMONE_MODEL,
         "llm_api_key": "",
     }
     for key, val in defaults.items():
@@ -70,12 +72,12 @@ _init_state()
 
 # Sidebar: LLM Configuration (Ollama / API Key Placeholder)
 with st.sidebar:
-    st.header("🤖 AI Engine Settings")
+    st.header("🤖 AI & RAG Settings")
     st.session_state.llm_provider = st.selectbox(
-        "LLM Provider",
-        ["ollama", "gemini", "openai_compatible", "mock"],
-        index=["ollama", "gemini", "openai_compatible", "mock"].index(st.session_state.llm_provider),
-        help="Uses local Ollama by default. Cloud providers use the API key placeholder below.",
+        "AI / System One Provider",
+        ["systemone", "ollama", "gemini", "openai_compatible", "mock"],
+        index=["systemone", "ollama", "gemini", "openai_compatible", "mock"].index(st.session_state.llm_provider),
+        help="Uses Ollama System One (d1:3b /v1/systemone) by default. Cloud providers use the API key placeholder below.",
     )
     st.session_state.llm_model = st.text_input(
         "Model Name",
@@ -89,6 +91,8 @@ with st.sidebar:
         placeholder="your-api-key-here",
         help="Optional: required only for gemini or openai_compatible.",
     )
+    ocr_name = ex.ocr_engine_name()
+    st.caption(f"OCR Engine: `{ocr_name or 'pypdf text-only (no scan OCR)'}`")
     st.caption("If the selected LLM is unreachable, the system safely falls back to deterministic checks.")
 
 tab_citizen, tab_officer, tab_track = st.tabs([
@@ -101,8 +105,8 @@ tab_citizen, tab_officer, tab_track = st.tabs([
 # TAB 1: CITIZEN PORTAL (Steps 1 to 5)
 # ==============================================================================
 with tab_citizen:
-    # Step 1 & 2: Scheme Selection & Criteria
-    st.subheader("Step 1–2: Select Government Scheme")
+    # Step 1 & 2: Scheme Selection & Criteria + RAG Q&A
+    st.subheader("Step 1–2: Select Government Scheme & Ask Guidelines (RAG)")
     scheme_names = {v["name"]: k for k, v in SCHEMES.items()}
     chosen_scheme_name = st.selectbox("Available Scheme", list(scheme_names.keys()))
     scheme = SCHEMES[scheme_names[chosen_scheme_name]]
@@ -120,77 +124,140 @@ with tab_citizen:
             for doc_label in scheme["required_docs"]:
                 st.write("•", doc_label)
 
-    # Step 3: Fill Application & Upload / Fetch DigiLocker Documents
-    st.subheader("Step 3: Fill Application & Supporting Documents")
-    citizens = list_demo_citizens()
-    citizen_options = {
-        f"{c['name']} (Aadhaar •••• {c['aadhaar_last4']}) — {c['scenario']}": c["citizen_id"]
-        for c in citizens
-    }
-
-    if not st.session_state.dl_connected:
-        with st.container(border=True):
-            st.markdown("**Quick Autofill via DigiLocker (Optional)**")
-            mode = st.radio(
-                "Lookup method",
-                ["Quick-select demo citizen", "Enter Aadhaar / Mobile"],
-                horizontal=True,
-            )
-            if mode == "Quick-select demo citizen":
-                selected_label = st.selectbox("Demo citizen profile", list(citizen_options.keys()))
-                identifier = citizen_options[selected_label]
-            else:
-                identifier = st.text_input(
-                    "12-digit Aadhaar, last 4 digits, or 10-digit mobile",
-                    placeholder="e.g. 4821 or 9876543210",
-                )
-
-            if st.button("Send DigiLocker OTP"):
-                challenge = request_otp(identifier)
-                if challenge is None:
-                    st.error("No matching citizen profile found in demo DigiLocker.")
-                else:
-                    st.session_state.dl_challenge = challenge
-                    st.info(f"OTP sent to {challenge.masked_destination}. (Demo OTP: **{DEMO_OTP}**)")
-
-            if st.session_state.dl_challenge is not None:
-                otp_input = st.text_input("Enter 6-digit OTP", value=DEMO_OTP, max_chars=6)
-                consent = st.checkbox(
-                    "I consent to share my DigiLocker e-documents for scholarship verification.",
-                    value=True,
-                )
-                if st.button("Verify OTP & Autofill", type="primary"):
-                    res = verify_otp_and_fetch(
-                        st.session_state.dl_challenge.challenge_id,
-                        otp_input,
-                        consent,
-                    )
-                    if not res.success:
-                        st.error(res.message)
-                    else:
-                        payload = res.autofill_payload
-                        st.session_state.dl_connected = True
-                        st.session_state.dl_docs = res.documents
-                        st.session_state.dl_source_label = "DigiLocker"
-                        st.session_state.dl_challenge = None
-                        st.session_state.form_name = payload["name"]
-                        st.session_state.form_age = int(payload["age"])
-                        st.session_state.form_income = int(payload["annual_income"])
-                        st.session_state.form_marks = int(payload["marks_percent"])
-                        st.session_state.form_docs = list(payload["documents"])
-                        st.rerun()
-    else:
-        st.markdown(
-            f"<div class='dl-card'>✅ <b>DigiLocker Connected</b> — Autofilled from "
-            f"<b>{len(st.session_state.dl_docs)}</b> verified e-document(s).</div>",
-            unsafe_allow_html=True,
+    with st.expander("💬 Ask AI About Official Scheme Guidelines (RAG)"):
+        rag_q = st.text_input(
+            "Ask a question about eligibility, documents, or exceptions",
+            placeholder="e.g. What happens if my income certificate is expired?",
         )
-        if st.button("Disconnect / Switch Citizen"):
-            st.session_state.dl_connected = False
-            st.session_state.dl_docs = []
-            st.session_state.dl_challenge = None
-            st.session_state.dl_source_label = "Manual"
-            st.rerun()
+        if st.button("Ask Guideline Assistant") and rag_q.strip():
+            llm_cfg = LLMConfig(
+                provider=st.session_state.llm_provider,
+                model=st.session_state.llm_model,
+                api_key=st.session_state.llm_api_key,
+            )
+            rag_ans = answer_guideline_question(rag_q, config=llm_cfg)
+            st.markdown(rag_ans["answer"])
+            st.caption("Retrieved Official Sources:")
+            for cite in rag_ans["citations"]:
+                st.write(f"• **{cite['section_id']} — {cite['title']}**")
+
+    # Step 3: Fill Application & Upload / Fetch Documents (DigiLocker OR OCR)
+    st.subheader("Step 3: Autofill via DigiLocker or Upload Documents (OCR)")
+    input_mode = st.radio(
+        "Choose how to provide documents",
+        ["DigiLocker Autofill (Simulated)", "Upload PDF / Image Documents (OCR)"],
+        horizontal=True,
+    )
+
+    if input_mode == "DigiLocker Autofill (Simulated)":
+        citizens = list_demo_citizens()
+        citizen_options = {
+            f"{c['name']} (Aadhaar •••• {c['aadhaar_last4']}) — {c['scenario']}": c["citizen_id"]
+            for c in citizens
+        }
+
+        if not st.session_state.dl_connected:
+            with st.container(border=True):
+                mode = st.radio(
+                    "Lookup method",
+                    ["Quick-select demo citizen", "Enter Aadhaar / Mobile"],
+                    horizontal=True,
+                )
+                if mode == "Quick-select demo citizen":
+                    selected_label = st.selectbox("Demo citizen profile", list(citizen_options.keys()))
+                    identifier = citizen_options[selected_label]
+                else:
+                    identifier = st.text_input(
+                        "12-digit Aadhaar, last 4 digits, or 10-digit mobile",
+                        placeholder="e.g. 4821 or 9876543210",
+                    )
+
+                if st.button("Send DigiLocker OTP"):
+                    challenge = request_otp(identifier)
+                    if challenge is None:
+                        st.error("No matching citizen profile found in demo DigiLocker.")
+                    else:
+                        st.session_state.dl_challenge = challenge
+                        st.info(f"OTP sent to {challenge.masked_destination}. (Demo OTP: **{DEMO_OTP}**)")
+
+                if st.session_state.dl_challenge is not None:
+                    otp_input = st.text_input("Enter 6-digit OTP", value=DEMO_OTP, max_chars=6)
+                    consent = st.checkbox(
+                        "I consent to share my DigiLocker e-documents for scholarship verification.",
+                        value=True,
+                    )
+                    if st.button("Verify OTP & Autofill", type="primary"):
+                        res = verify_otp_and_fetch(
+                            st.session_state.dl_challenge.challenge_id,
+                            otp_input,
+                            consent,
+                        )
+                        if not res.success:
+                            st.error(res.message)
+                        else:
+                            payload = res.autofill_payload
+                            st.session_state.dl_connected = True
+                            st.session_state.dl_docs = res.documents
+                            st.session_state.dl_source_label = "DigiLocker"
+                            st.session_state.dl_challenge = None
+                            st.session_state.form_name = payload["name"]
+                            st.session_state.form_age = int(payload["age"])
+                            st.session_state.form_income = int(payload["annual_income"])
+                            st.session_state.form_marks = int(payload["marks_percent"])
+                            st.session_state.form_docs = list(payload["documents"])
+                            st.rerun()
+        else:
+            st.markdown(
+                f"<div class='dl-card'>✅ <b>DigiLocker Connected</b> — Autofilled from "
+                f"<b>{len(st.session_state.dl_docs)}</b> verified e-document(s).</div>",
+                unsafe_allow_html=True,
+            )
+            if st.button("Disconnect / Switch Citizen"):
+                st.session_state.dl_connected = False
+                st.session_state.dl_docs = []
+                st.session_state.dl_challenge = None
+                st.session_state.dl_source_label = "Manual"
+                st.rerun()
+    else:
+        with st.container(border=True):
+            st.caption("Upload PDF, PNG, JPG, or TXT files. `backend/extractor.py` runs text extraction or RapidOCR.")
+            uploads = {}
+            for doc_key in REQUIRED_DOCS:
+                uploads[doc_key] = st.file_uploader(
+                    DOC_LABELS[doc_key],
+                    type=["pdf", "png", "jpg", "jpeg", "txt"],
+                    key=f"ocr_up_{doc_key}",
+                )
+            if st.button("Extract Details from Uploaded Documents (OCR)"):
+                extracted_docs = []
+                ocr_snippets = []
+                for doc_key, uploaded_file in uploads.items():
+                    if uploaded_file is None:
+                        continue
+                    extracted_docs.append(doc_key)
+                    res = ex.read_document(uploaded_file)
+                    if res.status in (ex.OK, ex.OCR):
+                        fields = ex.extract_fields(res.text)
+                        st.success(f"{DOC_LABELS[doc_key]}: read via `{res.method}` — extracted {fields}")
+                        ocr_snippets.append(f"[{DOC_LABELS[doc_key]}]\n{res.text}")
+                        if doc_key == "aadhaar":
+                            if "name" in fields:
+                                st.session_state.form_name = fields["name"]
+                            if "age" in fields:
+                                st.session_state.form_age = int(fields["age"])
+                        elif doc_key == "income_certificate" and "income" in fields:
+                            st.session_state.form_income = int(fields["income"])
+                        elif doc_key == "marksheet" and "marks" in fields:
+                            st.session_state.form_marks = int(round(fields["marks"]))
+                    else:
+                        st.warning(f"{DOC_LABELS[doc_key]}: {res.message}")
+
+                if extracted_docs:
+                    st.session_state.form_docs = extracted_docs
+                    st.session_state.form_raw_notes = "\n\n".join(ocr_snippets)
+                    st.session_state.dl_docs = []
+                    st.session_state.dl_connected = False
+                    st.session_state.dl_source_label = "OCR Upload"
 
     col1, col2 = st.columns(2)
     name = col1.text_input("Full name", key="form_name")
@@ -207,14 +274,14 @@ with tab_citizen:
         key="form_docs",
     )
     raw_notes = st.text_area(
-        "Optional: Pre-parsed document text / notes for AI extraction",
+        "Extracted / Pre-parsed document text (fed to RAG + AI)",
         key="form_raw_notes",
-        placeholder="Paste any extra structured text from documents (no OCR needed)...",
-        height=70,
+        placeholder="Auto-filled from OCR upload, or paste structured document text...",
+        height=80,
     )
 
-    # Step 4 & 5: AI Document Processing + Eligibility Evaluation Engine
-    if st.button("Submit & Run AI Check", type="primary"):
+    # Step 4 & 5: AI Document Processing (RAG) + Eligibility Evaluation Engine
+    if st.button("Submit & Run AI + RAG Check", type="primary"):
         if not name.strip():
             st.error("Please enter the applicant's full name.")
             st.stop()
@@ -233,7 +300,7 @@ with tab_citizen:
             api_key=st.session_state.llm_api_key,
         )
 
-        with st.spinner("Step 4: Running AI document processing..."):
+        with st.spinner("Step 4: Running RAG + AI document processing..."):
             ai_result = process_documents_with_ai(
                 form_payload,
                 digilocker_docs=st.session_state.dl_docs or None,
@@ -285,11 +352,10 @@ with tab_citizen:
             "Sent to **Officer Dashboard** for final decision."
         )
 
-        # Show Step 4 & 5 results immediately
         c_ai, c_eng = st.columns(2)
         with c_ai:
             with st.container(border=True):
-                st.markdown("**Step 4: AI Document Processing**")
+                st.markdown("**Step 4: AI + RAG Processing**")
                 st.caption(
                     f"Provider: `{ai_result.provider_used}` · Model: `{ai_result.model_used}` · "
                     f"Confidence: `{int(ai_result.confidence * 100)}%`"
@@ -305,6 +371,12 @@ with tab_citizen:
                 st.write(f"**Engine Prelim Status:** `{engine_result.status}`")
                 for reason in engine_result.reasons:
                     st.write("•", reason)
+
+        if ai_result.cited_guidelines:
+            with st.expander("📚 Official Guideline References (RAG Citations)", expanded=True):
+                for cite in ai_result.cited_guidelines:
+                    st.markdown(f"**{cite['section_id']} — {cite['title']}**")
+                    st.caption(cite["text"])
 
 # ==============================================================================
 # TAB 2: OFFICER DASHBOARD (Steps 6 & 7)
@@ -344,7 +416,7 @@ with tab_officer:
                 with col_right:
                     ai = rec.ai_findings
                     eng = rec.engine_decision
-                    st.markdown("**AI Findings (Step 4)**")
+                    st.markdown("**AI + RAG Findings (Step 4)**")
                     st.write(
                         f"Recommendation: **{ai.get('recommendation')}** "
                         f"({int(ai.get('confidence', 0) * 100)}% confidence)"
@@ -354,6 +426,11 @@ with tab_officer:
                     st.write(f"Engine Status: **{eng.get('status')}**")
                     for r in eng.get("reasons", []):
                         st.write("•", r)
+
+                if rec.ai_findings.get("cited_guidelines"):
+                    st.markdown("**Cited Official Guidelines (RAG):**")
+                    for cite in rec.ai_findings["cited_guidelines"]:
+                        st.caption(f"• **{cite['section_id']} ({cite['title']}):** {cite['text']}")
 
                 st.divider()
                 st.markdown("**Step 7: Officer Final Decision**")
@@ -416,7 +493,6 @@ with tab_track:
             else:
                 st.info(f"**AI Preliminary Guidance:** {rec.ai_findings.get('citizen_instructions', '')}")
 
-            # Generate receipt from stored engine decision
             from backend.rules import Decision, VerificationCheck
 
             checks = [VerificationCheck(**c) for c in rec.engine_decision.get("checks", [])]
@@ -440,4 +516,4 @@ with tab_track:
             )
 
 st.markdown("---")
-st.caption("Govt Office AI Prototype · Scholarship Checking Scheme · Local Ollama / Placeholder LLM ready")
+st.caption("Govt Office AI Prototype · Scholarship Checking Scheme · OCR + RAG + Ollama Ready")

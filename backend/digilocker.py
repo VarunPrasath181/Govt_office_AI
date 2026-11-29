@@ -219,12 +219,14 @@ def list_demo_citizens() -> list[dict]:
 
 
 def _find_citizen(identifier: str) -> dict | None:
-    cleaned = identifier.strip().replace("-", "").replace(" ", "")
+    raw = identifier.strip().upper()
+    cleaned = raw.replace("-", "").replace(" ", "")
     if not cleaned:
         return None
     for citizen in _build_demo_citizens():
         if (
-            cleaned == citizen["citizen_id"]
+            raw == citizen["citizen_id"]
+            or cleaned == citizen["citizen_id"].replace("-", "")
             or cleaned == citizen["mobile"]
             or cleaned == citizen["aadhaar_last4"]
             or (len(cleaned) == 12 and cleaned.endswith(citizen["aadhaar_last4"]))

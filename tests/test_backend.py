@@ -11,6 +11,7 @@ from backend.digilocker import (
     request_otp,
     verify_otp_and_fetch,
 )
+from backend.rag import answer_guideline_question, retrieve_guidelines
 from backend.rules import SCHEMES, check_application
 from backend.store import (
     ApplicationRecord,
@@ -32,6 +33,7 @@ def test_digilocker_otp_and_autofill_eligible_citizen():
 
     challenge = request_otp("4821")
     assert challenge is not None
+    assert request_otp("CIT-001") is not None
 
     bad_res = verify_otp_and_fetch(challenge.challenge_id, "000000", consent_given=True)
     assert not bad_res.success
@@ -140,3 +142,29 @@ def test_end_to_end_officer_dashboard_and_tracking(tmp_path: Path):
     )
     assert "SCH-2026-99999" in receipt
     assert "Receipt Hash" in receipt
+
+
+
+def test_rag_retrieves_relevant_guideline_sections_and_answers():
+    income_hits = retrieve_guidelines("annual family income limit expired certificate", top_k=2)
+    assert len(income_hits) == 2
+    assert any("Section 3" in c.section_id for c in income_hits)
+
+    qa = answer_guideline_question(
+        "What is the maximum annual income?",
+        config=LLMConfig(provider="mock"),
+    )
+    assert qa["citations"]
+    assert "Section 3" in qa["answer"]
+
+    ai_res = process_documents_with_ai(
+        {
+            "name": "Aarav Sharma",
+            "age": 20,
+            "annual_income": 180000,
+            "marks_percent": 84,
+            "documents": ["aadhaar", "income_certificate", "marksheet"],
+        },
+        config=LLMConfig(provider="mock"),
+    )
+    assert len(ai_res.cited_guidelines) >= 1
