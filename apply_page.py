@@ -6,7 +6,7 @@ import streamlit as st
 
 import ui
 from backend.engine import evaluate
-from backend.extractor import extract_fields, extract_text
+from backend import extractor as ex
 from backend.schemes import DOCS, DOMAINS, SCHEMES
 
 STYLE = {
@@ -36,18 +36,35 @@ def show_apply(scheme_id):
     uploaded_docs = [d for d, f in uploads.items() if f is not None]
 
     # Read details from the documents that can provide them
+    
+    # Read details from uploaded documents using the enhanced extractor
     extracted = {}
+
     for d, f in uploads.items():
         if f is None or not DOCS[d]["provides"]:
             continue
-        try:
-            found = extract_fields(extract_text(f))
-        except Exception:
-            st.warning(f"Could not read {DOCS[d]['label']}. Please enter the details manually.")
+
+        result = ex.read_document(f)
+
+        if result.status not in (ex.OK, ex.OCR):
+            st.warning(
+                f"{DOCS[d]['label']}: {result.message}. "
+                "Please enter the details manually."
+            )
             continue
+
+        found = ex.extract_fields(result.text)
+
         for key in DOCS[d]["provides"]:
             if key in found:
                 extracted[key] = found[key]
+
+        if result.status == ex.OCR:
+            st.info(
+                f"📷 {DOCS[d]['label']} was read using OCR. "
+                "Please verify the extracted details."
+            )
+
 
     labels = {"name": "Name"} | {f["key"]: f["label"] for f in scheme["fields"]}
     extracted = {k: v for k, v in extracted.items() if k in labels}
