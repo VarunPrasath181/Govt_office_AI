@@ -1,28 +1,32 @@
-import html
+from dataclasses import asdict
 from datetime import datetime
+import html
 from pathlib import Path
 import random
 
 import streamlit as st
 
-from backend.audit import (
-    AuditEntry,
-    append_audit_entry,
-    flag_grievance,
-    generate_receipt_text,
-    load_audit_entries,
-)
+from backend.ai_processor import process_documents_with_ai
+from backend.audit import generate_receipt_text
+from backend.config import LLMConfig
 from backend.digilocker import (
     DEMO_OTP,
     list_demo_citizens,
     request_otp,
     verify_otp_and_fetch,
 )
-from backend.rules import DOC_LABELS, REQUIRED_DOCS, check_application
+from backend.rules import DOC_LABELS, REQUIRED_DOCS, SCHEMES, check_application
+from backend.store import (
+    ApplicationRecord,
+    get_application,
+    load_applications,
+    record_officer_decision,
+    save_application,
+)
 
-AUDIT_LOG_PATH = Path(".audit_log.jsonl")
+STORE_PATH = Path(".applications.jsonl")
 
-st.set_page_config(page_title="Scholarship Portal", page_icon="🏛️", layout="centered")
+st.set_page_config(page_title="Govt Office AI — Scholarship Portal", page_icon="🏛️", layout="centered")
 
 st.markdown("""
 <style>
@@ -31,11 +35,11 @@ st.markdown("""
 .banner h2 {margin:0; color:white;}
 .banner p {margin:4px 0 0; opacity:.85; font-size:14px;}
 .dl-card {background:#EEF4FF; border:1px solid #C5D7FA; border-radius:8px;
-          padding:14px 16px; margin-bottom:16px;}
+          padding:12px 16px; margin-bottom:16px;}
 </style>
 <div class="banner">
-  <h2>🏛️ Scholarship Application Portal</h2>
-  <p>DigiLocker-powered autofill &amp; instant automated document verification</p>
+  <h2>🏛️ Govt Office AI — Scholarship Portal</h2>
+  <p>DigiLocker autofill · AI document processing · Officer review &amp; status tracking</p>
 </div>
 """, unsafe_allow_html=True)
 
@@ -51,11 +55,11 @@ def _init_state() -> None:
         "form_income": 0,
         "form_marks": 70,
         "form_docs": [],
+        "form_raw_notes": "",
         "last_ref_no": None,
-        "last_timestamp": None,
-        "last_receipt": None,
-        "last_status": None,
-        "last_reasons": [],
+        "llm_provider": "ollama",
+        "llm_model": "llama3.2:3b",
+        "llm_api_key": "",
     }
     for key, val in defaults.items():
         if key not in st.session_state:
@@ -64,11 +68,60 @@ def _init_state() -> None:
 
 _init_state()
 
-tab_apply, tab_audit = st.tabs(["📝 Citizen Application", "📋 Officer Audit & Grievance Log"])
+# Sidebar: LLM Configuration (Ollama / API Key Placeholder)
+with st.sidebar:
+    st.header("🤖 AI Engine Settings")
+    st.session_state.llm_provider = st.selectbox(
+        "LLM Provider",
+        ["ollama", "gemini", "openai_compatible", "mock"],
+        index=["ollama", "gemini", "openai_compatible", "mock"].index(st.session_state.llm_provider),
+        help="Uses local Ollama by default. Cloud providers use the API key placeholder below.",
+    )
+    st.session_state.llm_model = st.text_input(
+        "Model Name",
+        value=st.session_state.llm_model,
+        help="e.g. llama3.2:3b, qwen3.5:4b, gemma4:e4b",
+    )
+    st.session_state.llm_api_key = st.text_input(
+        "Cloud API Key (Placeholder)",
+        value=st.session_state.llm_api_key,
+        type="password",
+        placeholder="your-api-key-here",
+        help="Optional: required only for gemini or openai_compatible.",
+    )
+    st.caption("If the selected LLM is unreachable, the system safely falls back to deterministic checks.")
 
-with tab_apply:
-    # --- Step 1: DigiLocker Connect & Autofill ---
-    st.subheader("1. Connect DigiLocker (Optional Autofill)")
+tab_citizen, tab_officer, tab_track = st.tabs([
+    "📝 1–5. Citizen Portal",
+    "🏛️ 6–7. Officer Dashboard",
+    "🔍 8. Track Status",
+])
+
+# ==============================================================================
+# TAB 1: CITIZEN PORTAL (Steps 1 to 5)
+# ==============================================================================
+with tab_citizen:
+    # Step 1 & 2: Scheme Selection & Criteria
+    st.subheader("Step 1–2: Select Government Scheme")
+    scheme_names = {v["name"]: k for k, v in SCHEMES.items()}
+    chosen_scheme_name = st.selectbox("Available Scheme", list(scheme_names.keys()))
+    scheme = SCHEMES[scheme_names[chosen_scheme_name]]
+
+    with st.container(border=True):
+        st.markdown(f"**{scheme['name']}** — *{scheme['department']}*")
+        st.caption(scheme["description"])
+        col_c, col_d = st.columns(2)
+        with col_c:
+            st.markdown("**Eligibility Criteria:**")
+            for item in scheme["criteria"]:
+                st.write("•", item)
+        with col_d:
+            st.markdown("**Required Documents:**")
+            for doc_label in scheme["required_docs"]:
+                st.write("•", doc_label)
+
+    # Step 3: Fill Application & Upload / Fetch DigiLocker Documents
+    st.subheader("Step 3: Fill Application & Supporting Documents")
     citizens = list_demo_citizens()
     citizen_options = {
         f"{c['name']} (Aadhaar •••• {c['aadhaar_last4']}) — {c['scenario']}": c["citizen_id"]
@@ -77,8 +130,9 @@ with tab_apply:
 
     if not st.session_state.dl_connected:
         with st.container(border=True):
+            st.markdown("**Quick Autofill via DigiLocker (Optional)**")
             mode = st.radio(
-                "Choose lookup method",
+                "Lookup method",
                 ["Quick-select demo citizen", "Enter Aadhaar / Mobile"],
                 horizontal=True,
             )
@@ -97,10 +151,7 @@ with tab_apply:
                     st.error("No matching citizen profile found in demo DigiLocker.")
                 else:
                     st.session_state.dl_challenge = challenge
-                    st.info(
-                        f"OTP sent to registered mobile {challenge.masked_destination}. "
-                        f"(Demo OTP: **{DEMO_OTP}**)"
-                    )
+                    st.info(f"OTP sent to {challenge.masked_destination}. (Demo OTP: **{DEMO_OTP}**)")
 
             if st.session_state.dl_challenge is not None:
                 otp_input = st.text_input("Enter 6-digit OTP", value=DEMO_OTP, max_chars=6)
@@ -130,27 +181,17 @@ with tab_apply:
                         st.rerun()
     else:
         st.markdown(
-            f"<div class='dl-card'>✅ <b>DigiLocker Connected</b> — Autofilled details from "
+            f"<div class='dl-card'>✅ <b>DigiLocker Connected</b> — Autofilled from "
             f"<b>{len(st.session_state.dl_docs)}</b> verified e-document(s).</div>",
             unsafe_allow_html=True,
         )
-        with st.expander("View fetched DigiLocker e-documents"):
-            for doc in st.session_state.dl_docs:
-                sig = "✅ Signed" if doc.verified_signature else "⚠️ Unverified"
-                exp = doc.expiry_date.isoformat() if doc.expiry_date else "No expiry"
-                st.write(
-                    f"**{DOC_LABELS.get(doc.doc_type, doc.doc_type)}** | "
-                    f"Issuer: `{doc.issuer}` | No: `{doc.doc_number}` | "
-                    f"Expiry: `{exp}` | {sig}"
-                )
         if st.button("Disconnect / Switch Citizen"):
-            for key in ("dl_connected", "dl_docs", "dl_challenge"):
-                st.session_state[key] = False if key == "dl_connected" else ([] if key == "dl_docs" else None)
+            st.session_state.dl_connected = False
+            st.session_state.dl_docs = []
+            st.session_state.dl_challenge = None
             st.session_state.dl_source_label = "Manual"
             st.rerun()
 
-    # --- Step 2: Application Form ---
-    st.subheader("2. Application Details")
     col1, col2 = st.columns(2)
     name = col1.text_input("Full name", key="form_name")
     age = col2.number_input("Age", min_value=10, max_value=60, key="form_age")
@@ -160,135 +201,243 @@ with tab_apply:
     marks = col4.slider("Marks (%)", 0, 100, key="form_marks")
 
     docs = st.multiselect(
-        "Documents provided",
+        "Supporting documents submitted",
         REQUIRED_DOCS,
         format_func=lambda d: DOC_LABELS[d],
         key="form_docs",
     )
+    raw_notes = st.text_area(
+        "Optional: Pre-parsed document text / notes for AI extraction",
+        key="form_raw_notes",
+        placeholder="Paste any extra structured text from documents (no OCR needed)...",
+        height=70,
+    )
 
-    # --- Step 3: Automated Verification ---
-    if st.button("Check application", type="primary"):
+    # Step 4 & 5: AI Document Processing + Eligibility Evaluation Engine
+    if st.button("Submit & Run AI Check", type="primary"):
         if not name.strip():
             st.error("Please enter the applicant's full name.")
             st.stop()
 
-        result = check_application(
-            {
-                "name": name,
-                "age": age,
-                "annual_income": income,
-                "marks_percent": marks,
-                "documents": docs,
-            },
+        form_payload = {
+            "name": name.strip(),
+            "age": int(age),
+            "annual_income": int(income),
+            "marks_percent": int(marks),
+            "documents": list(docs),
+        }
+
+        llm_cfg = LLMConfig(
+            provider=st.session_state.llm_provider,
+            model=st.session_state.llm_model,
+            api_key=st.session_state.llm_api_key,
+        )
+
+        with st.spinner("Step 4: Running AI document processing..."):
+            ai_result = process_documents_with_ai(
+                form_payload,
+                digilocker_docs=st.session_state.dl_docs or None,
+                raw_doc_notes=raw_notes,
+                config=llm_cfg,
+            )
+
+        engine_result = check_application(
+            form_payload,
             digilocker_docs=st.session_state.dl_docs or None,
         )
 
         ref_no = f"SCH-{datetime.now().year}-{random.randint(10000, 99999)}"
-        timestamp = datetime.now().strftime("%d %b %Y, %I:%M %p")
-        receipt = generate_receipt_text(
+        submitted_at = datetime.now().strftime("%d %b %Y, %I:%M %p")
+        docs_summary = [
+            {
+                "doc_type": d.doc_type,
+                "issuer": d.issuer,
+                "doc_number": d.doc_number,
+                "expiry_date": d.expiry_date.isoformat() if d.expiry_date else None,
+                "verified_signature": d.verified_signature,
+            }
+            for d in st.session_state.dl_docs
+        ]
+
+        record = ApplicationRecord(
             ref_no=ref_no,
-            timestamp=timestamp,
+            submitted_at=submitted_at,
+            scheme_id=scheme["id"],
+            scheme_name=scheme["name"],
             applicant_name=name.strip(),
-            decision=result,
             source=st.session_state.dl_source_label,
+            form_data=form_payload,
+            digilocker_docs_summary=docs_summary,
+            ai_findings=ai_result.to_dict(),
+            engine_decision={
+                "status": engine_result.status,
+                "reasons": engine_result.reasons,
+                "checks": [asdict(c) for c in engine_result.checks],
+                "score_summary": engine_result.score_summary,
+            },
+            citizen_status="PENDING_OFFICER_REVIEW",
         )
-
-        append_audit_entry(
-            AuditEntry(
-                ref_no=ref_no,
-                timestamp=timestamp,
-                applicant_name=name.strip(),
-                status=result.status,
-                source=st.session_state.dl_source_label,
-                reasons=result.reasons,
-            ),
-            AUDIT_LOG_PATH,
-        )
-
+        save_application(record, STORE_PATH)
         st.session_state.last_ref_no = ref_no
-        st.session_state.last_timestamp = timestamp
-        st.session_state.last_receipt = receipt
-        st.session_state.last_status = result.status
-        st.session_state.last_reasons = result.reasons
 
-        applicant = html.escape(name.strip())
-        if result.status == "APPROVED":
-            colour, label, icon = "#1E8449", "APPROVED", "✅"
-        elif result.status == "REJECTED":
-            colour, label, icon = "#C0392B", "REJECTED", "❌"
-        else:
-            colour, label, icon = "#D68910", "NEEDS MORE INFORMATION", "⚠️"
-
-        st.markdown(f"""
-        <div style="background:white; border-left:8px solid {colour}; padding:16px 20px;
-                    border-radius:8px; box-shadow:0 1px 4px rgba(0,0,0,.12); margin-top:16px;">
-          <div style="font-size:13px; color:#666;">
-            Reference No: {ref_no} &nbsp;|&nbsp; {timestamp} &nbsp;|&nbsp; Source: {st.session_state.dl_source_label}
-          </div>
-          <div style="font-size:22px; font-weight:700; color:{colour}; margin-top:6px;">{icon} {label}</div>
-          <div style="font-size:15px; color:#1A1A2E; margin-top:4px;">Applicant: {applicant}</div>
-        </div>
-        """, unsafe_allow_html=True)
-
-        summary = result.score_summary
-        m1, m2, m3 = st.columns(3)
-        m1.metric("Documents", f"{summary.get('docs_present', 0)}/{summary.get('docs_total', 3)}")
-        cross_total = summary.get("cross_checks_total", 0)
-        cross_text = f"{summary.get('cross_checks_passed', 0)}/{cross_total}" if cross_total else "N/A (Manual)"
-        m2.metric("Cross-Checks", cross_text)
-        rules_text = (
-            "Not checked"
-            if result.status == "NEEDS_INFO" and summary.get("docs_present", 0) < summary.get("docs_total", 3)
-            else f"{summary.get('rules_passed', 0)}/{summary.get('rules_total', 3)}"
+        st.success(
+            f"Application submitted! Reference No: **{ref_no}** — "
+            "Sent to **Officer Dashboard** for final decision."
         )
-        m3.metric("Eligibility Rules", rules_text)
 
-        with st.expander("Why this decision? (Full Verification Breakdown)", expanded=True):
-            for chk in result.checks:
-                badge = "✅" if chk.passed else "❌"
-                st.write(f"{badge} **{chk.name}** — {chk.detail}")
-
-    if st.session_state.last_receipt:
-        st.download_button(
-            "📄 Download Verification Receipt",
-            data=st.session_state.last_receipt,
-            file_name=f"{st.session_state.last_ref_no}_receipt.txt",
-            mime="text/plain",
-        )
-        if st.session_state.last_status in ("REJECTED", "NEEDS_INFO"):
-            with st.expander("Disagree with the automated check? Request Officer Review"):
-                grievance_note = st.text_area(
-                    "Explain the issue (e.g., renewed certificate not yet synced)",
-                    key="grievance_note_input",
+        # Show Step 4 & 5 results immediately
+        c_ai, c_eng = st.columns(2)
+        with c_ai:
+            with st.container(border=True):
+                st.markdown("**Step 4: AI Document Processing**")
+                st.caption(
+                    f"Provider: `{ai_result.provider_used}` · Model: `{ai_result.model_used}` · "
+                    f"Confidence: `{int(ai_result.confidence * 100)}%`"
                 )
-                if st.button("Submit Grievance for Officer Review"):
-                    if not grievance_note.strip():
-                        st.warning("Please enter a short explanation.")
-                    elif flag_grievance(st.session_state.last_ref_no, grievance_note, AUDIT_LOG_PATH):
-                        st.success(f"Grievance logged under reference {st.session_state.last_ref_no}.")
+                st.write(f"**AI Recommendation:** `{ai_result.recommendation}`")
+                st.write(ai_result.summary)
+                if ai_result.missing_or_flagged_fields:
+                    for flag in ai_result.missing_or_flagged_fields:
+                        st.warning(flag)
+        with c_eng:
+            with st.container(border=True):
+                st.markdown("**Step 5: Eligibility Engine**")
+                st.write(f"**Engine Prelim Status:** `{engine_result.status}`")
+                for reason in engine_result.reasons:
+                    st.write("•", reason)
 
-with tab_audit:
-    st.subheader("Officer Audit & Grievance Log")
-    entries = load_audit_entries(AUDIT_LOG_PATH)
-    if not entries:
-        st.info("No applications checked yet. Run a check in the Citizen Application tab.")
+# ==============================================================================
+# TAB 2: OFFICER DASHBOARD (Steps 6 & 7)
+# ==============================================================================
+with tab_officer:
+    st.subheader("Step 6–7: Officer Dashboard & Final Decision")
+    apps = load_applications(STORE_PATH)
+    if not apps:
+        st.info("No applications submitted yet. Submit one in the Citizen Portal tab.")
     else:
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Total Checked", len(entries))
-        c2.metric("Approved", sum(1 for e in entries if e.status == "APPROVED"))
-        c3.metric("Needs Info", sum(1 for e in entries if e.status == "NEEDS_INFO"))
-        c4.metric("Grievances", sum(1 for e in entries if e.grievance_flagged))
+        c1.metric("Total", len(apps))
+        c2.metric("Pending Review", sum(1 for a in apps if a.citizen_status == "PENDING_OFFICER_REVIEW"))
+        c3.metric("Approved", sum(1 for a in apps if a.citizen_status == "APPROVED"))
+        c4.metric("Rejected / Info", sum(1 for a in apps if a.citizen_status in ("REJECTED", "NEEDS_INFO")))
 
-        for entry in entries:
-            flag_badge = " | 🚩 **Grievance Flagged**" if entry.grievance_flagged else ""
+        status_filter = st.selectbox(
+            "Filter queue",
+            ["All", "PENDING_OFFICER_REVIEW", "APPROVED", "REJECTED", "NEEDS_INFO"],
+        )
+        filtered = apps if status_filter == "All" else [a for a in apps if a.citizen_status == status_filter]
+
+        for rec in filtered:
             with st.expander(
-                f"{entry.ref_no} — {entry.applicant_name} [{entry.status}] ({entry.source}){flag_badge}"
+                f"{rec.ref_no} — {rec.applicant_name} [{rec.citizen_status}] ({rec.source})",
+                expanded=(rec.citizen_status == "PENDING_OFFICER_REVIEW"),
             ):
-                st.caption(f"Checked at: {entry.timestamp}")
-                for r in entry.reasons:
-                    st.write("•", r)
-                if entry.grievance_flagged:
-                    st.warning(f"Citizen Grievance Note: {entry.grievance_note}")
+                st.caption(f"Submitted: {rec.submitted_at} | Scheme: {rec.scheme_name}")
+                col_left, col_right = st.columns(2)
+                with col_left:
+                    st.markdown("**Applicant & Documents**")
+                    st.json(rec.form_data)
+                    if rec.digilocker_docs_summary:
+                        st.markdown("**DigiLocker Verified Docs**")
+                        for d in rec.digilocker_docs_summary:
+                            st.write(f"• `{d['doc_type']}` ({d['issuer']} — `{d['doc_number']}`)")
+                with col_right:
+                    ai = rec.ai_findings
+                    eng = rec.engine_decision
+                    st.markdown("**AI Findings (Step 4)**")
+                    st.write(
+                        f"Recommendation: **{ai.get('recommendation')}** "
+                        f"({int(ai.get('confidence', 0) * 100)}% confidence)"
+                    )
+                    st.write(ai.get("summary", ""))
+                    st.markdown("**Eligibility Engine (Step 5)**")
+                    st.write(f"Engine Status: **{eng.get('status')}**")
+                    for r in eng.get("reasons", []):
+                        st.write("•", r)
+
+                st.divider()
+                st.markdown("**Step 7: Officer Final Decision**")
+                officer_name = st.text_input(
+                    "Officer Name",
+                    value=rec.decided_by or "District Nodal Officer",
+                    key=f"off_name_{rec.ref_no}",
+                )
+                remarks = st.text_area(
+                    "Decision Remarks / Instructions for Citizen",
+                    value=rec.officer_remarks or rec.ai_findings.get("citizen_instructions", ""),
+                    key=f"off_rem_{rec.ref_no}",
+                )
+                b1, b2, b3 = st.columns(3)
+                if b1.button("✅ Approve", key=f"app_{rec.ref_no}"):
+                    record_officer_decision(rec.ref_no, "APPROVED", remarks, officer_name, STORE_PATH)
+                    st.rerun()
+                if b2.button("❌ Reject", key=f"rej_{rec.ref_no}"):
+                    record_officer_decision(rec.ref_no, "REJECTED", remarks, officer_name, STORE_PATH)
+                    st.rerun()
+                if b3.button("⚠️ Request Info", key=f"inf_{rec.ref_no}"):
+                    record_officer_decision(rec.ref_no, "NEEDS_INFO", remarks, officer_name, STORE_PATH)
+                    st.rerun()
+
+# ==============================================================================
+# TAB 3: CITIZEN STATUS TRACKING (Step 8)
+# ==============================================================================
+with tab_track:
+    st.subheader("Step 8: Track Application Status")
+    apps = load_applications(STORE_PATH)
+    default_ref = st.session_state.last_ref_no or (apps[0].ref_no if apps else "")
+    lookup_ref = st.text_input("Enter Reference Number", value=default_ref, placeholder="e.g. SCH-2026-12345")
+
+    if lookup_ref.strip():
+        rec = get_application(lookup_ref, STORE_PATH)
+        if rec is None:
+            st.warning("No application found with that Reference Number.")
+        else:
+            status_map = {
+                "PENDING_OFFICER_REVIEW": ("#2E86C1", "PENDING OFFICER REVIEW", "⏳"),
+                "APPROVED": ("#1E8449", "APPROVED", "✅"),
+                "REJECTED": ("#C0392B", "REJECTED", "❌"),
+                "NEEDS_INFO": ("#D68910", "NEEDS ADDITIONAL INFORMATION", "⚠️"),
+            }
+            colour, label, icon = status_map.get(rec.citizen_status, ("#555", rec.citizen_status, "ℹ️"))
+            applicant_safe = html.escape(rec.applicant_name)
+            st.markdown(f"""
+            <div style="background:white; border-left:8px solid {colour}; padding:16px 20px;
+                        border-radius:8px; box-shadow:0 1px 4px rgba(0,0,0,.12); margin-top:12px;">
+              <div style="font-size:13px; color:#666;">
+                Reference No: {rec.ref_no} &nbsp;|&nbsp; Submitted: {rec.submitted_at}
+              </div>
+              <div style="font-size:22px; font-weight:700; color:{colour}; margin-top:6px;">{icon} {label}</div>
+              <div style="font-size:15px; color:#1A1A2E; margin-top:4px;">Applicant: {applicant_safe}</div>
+            </div>
+            """, unsafe_allow_html=True)
+
+            if rec.officer_remarks:
+                st.info(f"**Officer Instructions ({rec.decided_by or 'Officer'}):** {rec.officer_remarks}")
+            else:
+                st.info(f"**AI Preliminary Guidance:** {rec.ai_findings.get('citizen_instructions', '')}")
+
+            # Generate receipt from stored engine decision
+            from backend.rules import Decision, VerificationCheck
+
+            checks = [VerificationCheck(**c) for c in rec.engine_decision.get("checks", [])]
+            stored_decision = Decision(
+                status=rec.citizen_status,
+                reasons=rec.engine_decision.get("reasons", []),
+                checks=checks,
+            )
+            receipt_txt = generate_receipt_text(
+                ref_no=rec.ref_no,
+                timestamp=rec.decided_at or rec.submitted_at,
+                applicant_name=rec.applicant_name,
+                decision=stored_decision,
+                source=rec.source,
+            )
+            st.download_button(
+                "📄 Download Status Receipt",
+                data=receipt_txt,
+                file_name=f"{rec.ref_no}_status_receipt.txt",
+                mime="text/plain",
+            )
 
 st.markdown("---")
-st.caption("Demo prototype built for a hackathon. Simulated DigiLocker flow — not an official government system.")
+st.caption("Govt Office AI Prototype · Scholarship Checking Scheme · Local Ollama / Placeholder LLM ready")

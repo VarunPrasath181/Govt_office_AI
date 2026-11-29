@@ -18,6 +18,21 @@ MIN_AGE = 17
 MAX_AGE = 25
 MIN_MARKS_PERCENT = 60
 
+SCHEMES = {
+    "scholarship": {
+        "id": "scholarship",
+        "name": "Scholarship Checking Scheme",
+        "department": "Department of Higher Education",
+        "description": "Financial assistance for meritorious students from eligible income households.",
+        "criteria": [
+            f"Applicant age must be between {MIN_AGE} and {MAX_AGE} years",
+            f"Annual family income must not exceed ₹{MAX_INCOME_LIMIT:,}",
+            f"Academic marks must be at least {MIN_MARKS_PERCENT}%",
+        ],
+        "required_docs": [DOC_LABELS[d] for d in REQUIRED_DOCS],
+    }
+}
+
 
 @dataclass
 class VerificationCheck:

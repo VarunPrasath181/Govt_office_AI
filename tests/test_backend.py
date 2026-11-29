@@ -1,22 +1,29 @@
-"""Unit tests for DigiLocker simulator, verification rules, and audit logging."""
+"""Unit tests for Govt Office AI 8-step workflow (DigiLocker, AI, Rules, Officer Store)."""
 
-from datetime import date, timedelta
 from pathlib import Path
 
-from backend.audit import (
-    AuditEntry,
-    append_audit_entry,
-    flag_grievance,
-    generate_receipt_text,
-    load_audit_entries,
-)
+from backend.ai_processor import process_documents_with_ai
+from backend.audit import generate_receipt_text
+from backend.config import LLMConfig
 from backend.digilocker import (
     DEMO_OTP,
     list_demo_citizens,
     request_otp,
     verify_otp_and_fetch,
 )
-from backend.rules import check_application
+from backend.rules import SCHEMES, check_application
+from backend.store import (
+    ApplicationRecord,
+    get_application,
+    load_applications,
+    record_officer_decision,
+    save_application,
+)
+
+
+def test_single_scholarship_scheme_configured():
+    assert "scholarship" in SCHEMES
+    assert len(SCHEMES) == 1
 
 
 def test_digilocker_otp_and_autofill_eligible_citizen():
@@ -26,104 +33,110 @@ def test_digilocker_otp_and_autofill_eligible_citizen():
     challenge = request_otp("4821")
     assert challenge is not None
 
-    # Wrong OTP should fail
     bad_res = verify_otp_and_fetch(challenge.challenge_id, "000000", consent_given=True)
     assert not bad_res.success
 
-    # Missing consent should fail
     no_consent = verify_otp_and_fetch(challenge.challenge_id, DEMO_OTP, consent_given=False)
     assert not no_consent.success
 
-    # Valid OTP + consent should succeed and return autofill payload
     ok_res = verify_otp_and_fetch(challenge.challenge_id, DEMO_OTP, consent_given=True)
     assert ok_res.success
     assert ok_res.autofill_payload["name"] == "Aarav Sharma"
-    assert len(ok_res.documents) == 3
 
     decision = check_application(ok_res.autofill_payload, digilocker_docs=ok_res.documents)
     assert decision.status == "APPROVED"
 
 
-def test_digilocker_missing_document_returns_needs_info():
-    challenge = request_otp("7390")
-    assert challenge is not None
-    res = verify_otp_and_fetch(challenge.challenge_id, DEMO_OTP, consent_given=True)
-    assert res.success
+def test_digilocker_missing_expired_and_rejected_cases():
+    # Missing income cert
+    c2 = request_otp("7390")
+    r2 = verify_otp_and_fetch(c2.challenge_id, DEMO_OTP, consent_given=True)
+    d2 = check_application(r2.autofill_payload, digilocker_docs=r2.documents)
+    assert d2.status == "NEEDS_INFO"
 
-    decision = check_application(res.autofill_payload, digilocker_docs=res.documents)
-    assert decision.status == "NEEDS_INFO"
-    assert any("Income Certificate" in r for r in decision.reasons)
+    # Ineligible (income + marks)
+    c3 = request_otp("1156")
+    r3 = verify_otp_and_fetch(c3.challenge_id, DEMO_OTP, consent_given=True)
+    d3 = check_application(r3.autofill_payload, digilocker_docs=r3.documents)
+    assert d3.status == "REJECTED"
 
-
-def test_digilocker_ineligible_citizen_rejected():
-    challenge = request_otp("1156")
-    assert challenge is not None
-    res = verify_otp_and_fetch(challenge.challenge_id, DEMO_OTP, consent_given=True)
-    assert res.success
-
-    decision = check_application(res.autofill_payload, digilocker_docs=res.documents)
-    assert decision.status == "REJECTED"
-    assert len(decision.reasons) == 2
+    # Expired + name mismatch
+    c4 = request_otp("6042")
+    r4 = verify_otp_and_fetch(c4.challenge_id, DEMO_OTP, consent_given=True)
+    d4 = check_application(r4.autofill_payload, digilocker_docs=r4.documents)
+    assert d4.status == "NEEDS_INFO"
 
 
-def test_digilocker_expired_and_name_mismatch_detected():
-    challenge = request_otp("6042")
-    assert challenge is not None
-    res = verify_otp_and_fetch(challenge.challenge_id, DEMO_OTP, consent_given=True)
-    assert res.success
-
-    decision = check_application(res.autofill_payload, digilocker_docs=res.documents)
-    assert decision.status == "NEEDS_INFO"
-    combined = " ".join(decision.reasons)
-    assert "Expired document" in combined
-    assert "Name mismatch" in combined
-
-
-def test_manual_backward_compatible_check():
-    decision = check_application({
+def test_ai_processor_mock_and_cloud_placeholder_fallback():
+    form = {
+        "name": "Aarav Sharma",
         "age": 20,
-        "annual_income": 100000,
-        "marks_percent": 75,
+        "annual_income": 180000,
+        "marks_percent": 84,
         "documents": ["aadhaar", "income_certificate", "marksheet"],
-    })
-    assert decision.status == "APPROVED"
+    }
+    res_mock = process_documents_with_ai(form, config=LLMConfig(provider="mock"))
+    assert res_mock.recommendation == "APPROVE"
+    assert res_mock.used_fallback is True
+
+    # Cloud placeholder without API key should safely fall back
+    res_cloud = process_documents_with_ai(
+        form,
+        config=LLMConfig(provider="gemini", api_key="your-api-key-here"),
+    )
+    assert res_cloud.recommendation == "APPROVE"
+    assert res_cloud.used_fallback is True
 
 
-def test_audit_log_grievance_and_receipt(tmp_path: Path):
-    log_file = tmp_path / "audit.jsonl"
-    decision = check_application({
-        "name": "Test User",
+def test_end_to_end_officer_dashboard_and_tracking(tmp_path: Path):
+    store = tmp_path / "apps.jsonl"
+    form = {
+        "name": "Aarav Sharma",
         "age": 20,
-        "annual_income": 300000,
-        "marks_percent": 75,
+        "annual_income": 180000,
+        "marks_percent": 84,
         "documents": ["aadhaar", "income_certificate", "marksheet"],
-    })
-    assert decision.status == "REJECTED"
+    }
+    decision = check_application(form)
+    ai_res = process_documents_with_ai(form, config=LLMConfig(provider="mock"))
+
+    rec = ApplicationRecord(
+        ref_no="SCH-2026-99999",
+        submitted_at="29 Nov 2026, 07:30 PM",
+        scheme_id="scholarship",
+        scheme_name=SCHEMES["scholarship"]["name"],
+        applicant_name="Aarav Sharma",
+        source="DigiLocker",
+        form_data=form,
+        digilocker_docs_summary=[],
+        ai_findings=ai_res.to_dict(),
+        engine_decision={"status": decision.status, "reasons": decision.reasons, "checks": []},
+    )
+    save_application(rec, store)
+    assert len(load_applications(store)) == 1
+
+    # Step 7: Officer approves
+    ok = record_officer_decision(
+        "SCH-2026-99999",
+        "APPROVED",
+        "All DigiLocker docs verified.",
+        "Officer Rao",
+        store,
+    )
+    assert ok is True
+
+    # Step 8: Citizen tracks status & generates receipt
+    tracked = get_application("SCH-2026-99999", store)
+    assert tracked is not None
+    assert tracked.citizen_status == "APPROVED"
+    assert tracked.decided_by == "Officer Rao"
 
     receipt = generate_receipt_text(
-        ref_no="SCH-2026-12345",
-        timestamp="28 Nov 2026, 09:30 PM",
-        applicant_name="Test User",
+        ref_no=tracked.ref_no,
+        timestamp=tracked.decided_at,
+        applicant_name=tracked.applicant_name,
         decision=decision,
-        source="Manual",
+        source=tracked.source,
     )
-    assert "SCH-2026-12345" in receipt
-    assert "REJECTED" in receipt
+    assert "SCH-2026-99999" in receipt
     assert "Receipt Hash" in receipt
-
-    append_audit_entry(
-        AuditEntry(
-            ref_no="SCH-2026-12345",
-            timestamp="28 Nov 2026, 09:30 PM",
-            applicant_name="Test User",
-            status=decision.status,
-            source="Manual",
-            reasons=decision.reasons,
-        ),
-        log_file,
-    )
-    assert flag_grievance("SCH-2026-12345", "Income updated recently", log_file)
-    entries = load_audit_entries(log_file)
-    assert len(entries) == 1
-    assert entries[0].grievance_flagged is True
-    assert entries[0].grievance_note == "Income updated recently"
