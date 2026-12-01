@@ -70,10 +70,42 @@ div[data-testid="stTabs"] button[role="tab"] {
   font-weight: 600;
   padding: 10px 16px;
 }
+.step-bar {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+.step-pill {
+  flex: 1;
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  border-radius: 6px;
+  padding: 8px 10px;
+  text-align: center;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #334155;
+}
+.dept-pill {
+  display: inline-block;
+  background: #E0E7FF;
+  color: #1E3A8A;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  margin-left: 8px;
+}
 </style>
 <div class="banner">
   <h2>Govt Office AI — Multi-Scheme Verification Portal</h2>
   <p>B2G Officer Queue &amp; Citizen Pre-Check · ChromaDB RAG · System One (d1:3b)</p>
+</div>
+<div class="step-bar">
+  <div class="step-pill">1. Select Scheme</div>
+  <div class="step-pill">2. Verify Documents</div>
+  <div class="step-pill">3. AI Assessment</div>
+  <div class="step-pill">4. Officer / Track</div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -146,7 +178,10 @@ with tab_citizen:
     scheme = schemes[scheme_names[chosen_scheme_name]]
 
     with st.container(border=True):
-        st.markdown(f"**{scheme['name']}** — *{scheme['department']}*")
+        st.markdown(
+            f"**{scheme['name']}** <span class='dept-pill'>{html.escape(scheme['department'])}</span>",
+            unsafe_allow_html=True,
+        )
         st.caption(scheme["description"])
         st.markdown(
             "**Required Documents:** "
@@ -382,14 +417,27 @@ with tab_citizen:
             "Sent to **Officer Dashboard** (B2G) and ready for **Pre-Check Receipt** (Track tab)."
         )
 
-        with st.container(border=True):
-            st.markdown(f"**Step 4: Primary AI Decision (`{ai_result.provider_used}` · `{ai_result.model_used}`)**")
-            st.write(
-                f"**Verdict:** `{ai_result.recommendation}` · "
-                f"**Confidence:** `{int(ai_result.confidence * 100)}%`"
-            )
-            st.write(ai_result.summary)
-            if ai_result.checks:
+        verdict_colors = {
+            "APPROVE": "#1E8449",
+            "REJECT": "#C0392B",
+            "NEEDS_INFO": "#D68910",
+        }
+        v_color = verdict_colors.get(ai_result.recommendation, "#1D4ED8")
+        st.markdown(f"""
+        <div style="background:#FFFFFF; border:1px solid #E2E8F0; border-left:6px solid {v_color};
+                    border-radius:8px; padding:14px 18px; margin:12px 0;">
+          <div style="font-size:0.82rem; color:#64748B;">
+            Step 4: Primary AI Decision ({html.escape(ai_result.provider_used)} · {html.escape(ai_result.model_used)})
+          </div>
+          <div style="font-size:1.25rem; font-weight:700; color:{v_color}; margin-top:4px;">
+            {ai_result.recommendation} &nbsp;·&nbsp; {int(ai_result.confidence * 100)}% Confidence
+          </div>
+          <div style="font-size:0.93rem; color:#1E293B; margin-top:6px;">{html.escape(ai_result.summary)}</div>
+        </div>
+        """, unsafe_allow_html=True)
+        st.progress(min(max(float(ai_result.confidence), 0.0), 1.0))
+        if ai_result.checks:
+            with st.container(border=True):
                 for chk in ai_result.checks:
                     badge = "[PASS]" if chk["passed"] else "[FAIL]"
                     st.write(f"{badge} **{chk['name']}** — {chk['detail']}")
