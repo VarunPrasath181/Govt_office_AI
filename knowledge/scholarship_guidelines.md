@@ -1,6 +1,9 @@
 # Official Guidelines: Scholarship Checking Scheme (2026–27)
+**Scheme ID:** scholarship  
+**Scheme Name:** Scholarship Checking Scheme  
 **Issuing Authority:** Department of Higher Education  
-**Scheme Code:** SCH-2026
+**Required Documents:** aadhaar, income_certificate, marksheet  
+**Summary:** Financial assistance for meritorious students from economically weaker households pursuing higher education.
 
 ## Section 1: Objective & Scope
 The Scholarship Checking Scheme provides financial assistance to meritorious students from economically weaker households pursuing higher education. Applications are evaluated on document completeness, authenticity/consistency, and statutory eligibility criteria.
@@ -23,5 +26,5 @@ The Scholarship Checking Scheme provides financial assistance to meritorious stu
 - **Section 5.3 (Digital Signatures):** Documents fetched via DigiLocker with verified issuer signatures are treated as pre-authenticated. Scanned or uploaded documents processed via OCR must be double-checked by the reviewing officer.
 
 ## Section 6: Officer Review & Grievance Redressal
-- **Section 6.1 (Human-in-the-Loop):** Automated AI and rule-engine checks provide preliminary findings, source citations, and recommendations. Final approval, rejection, or request for additional information is made by the designated **District Nodal Officer**.
+- **Section 6.1 (Human-in-the-Loop):** Automated AI checks provide preliminary findings, source citations, and recommendations. Final approval, rejection, or request for additional information is made by the designated **District Nodal Officer**.
 - **Section 6.2 (Citizen Transparency):** Every decision must include clear reasons, official guideline section references, and actionable next steps for the citizen.

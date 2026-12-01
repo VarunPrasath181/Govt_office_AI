@@ -1,4 +1,4 @@
-from dataclasses import asdict
+import os
 from datetime import datetime
 import html
 from pathlib import Path
@@ -16,8 +16,12 @@ from backend.digilocker import (
     request_otp,
     verify_otp_and_fetch,
 )
-from backend.rag import answer_guideline_question
-from backend.rules import DOC_LABELS, REQUIRED_DOCS, SCHEMES, check_application
+from backend.rag import (
+    answer_guideline_question,
+    list_available_schemes,
+    save_uploaded_scheme_md,
+)
+from backend.rules import DOC_LABELS, REQUIRED_DOCS, Decision, VerificationCheck
 from backend.store import (
     ApplicationRecord,
     get_application,
@@ -28,7 +32,7 @@ from backend.store import (
 
 STORE_PATH = Path(".applications.jsonl")
 
-st.set_page_config(page_title="Govt Office AI — Scholarship Portal", page_icon="🏛️", layout="centered")
+st.set_page_config(page_title="Govt Office AI — Multi-Scheme Portal", page_icon="🏛️", layout="centered")
 
 st.markdown("""
 <style>
@@ -40,8 +44,8 @@ st.markdown("""
           padding:12px 16px; margin-bottom:16px;}
 </style>
 <div class="banner">
-  <h2>🏛️ Govt Office AI — Scholarship Portal</h2>
-  <p>OCR + DigiLocker · RAG Guideline Interpretation · Officer Dashboard</p>
+  <h2>🏛️ Govt Office AI — Multi-Scheme Verification Portal</h2>
+  <p>B2G Officer Queue &amp; Citizen Pre-Check · ChromaDB RAG · System One (d1:3b)</p>
 </div>
 """, unsafe_allow_html=True)
 
@@ -59,6 +63,8 @@ def _init_state() -> None:
         "form_docs": [],
         "form_raw_notes": "",
         "last_ref_no": None,
+        "officer_authenticated": False,
+        "officer_id": "",
         "llm_provider": "systemone",
         "llm_model": DEFAULT_SYSTEMONE_MODEL,
         "llm_api_key": "",
@@ -70,64 +76,59 @@ def _init_state() -> None:
 
 _init_state()
 
-# Sidebar: LLM Configuration (Ollama / API Key Placeholder)
+# Sidebar: BYOK / System One Configuration
 with st.sidebar:
-    st.header("🤖 AI & RAG Settings")
+    st.header("🤖 AI & RAG Settings (BYOK)")
     st.session_state.llm_provider = st.selectbox(
         "AI / System One Provider",
         ["systemone", "ollama", "gemini", "openai_compatible", "mock"],
         index=["systemone", "ollama", "gemini", "openai_compatible", "mock"].index(st.session_state.llm_provider),
-        help="Uses Ollama System One (d1:3b /v1/systemone) by default. Cloud providers use the API key placeholder below.",
+        help="Uses Ollama System One (d1:3b /v1/systemone) by default. Cloud providers use the BYOK key below.",
     )
     st.session_state.llm_model = st.text_input(
         "Model Name",
         value=st.session_state.llm_model,
-        help="e.g. llama3.2:3b, qwen3.5:4b, gemma4:e4b",
+        help="e.g. d1:3b, llama3.2:3b, or cloud model ID",
     )
     st.session_state.llm_api_key = st.text_input(
-        "Cloud API Key (Placeholder)",
+        "BYOK Cloud API Key (Placeholder)",
         value=st.session_state.llm_api_key,
         type="password",
         placeholder="your-api-key-here",
-        help="Optional: required only for gemini or openai_compatible.",
+        help="Optional: plug in Typesafe Jev, Gemini, or OpenAI-compatible key.",
     )
     ocr_name = ex.ocr_engine_name()
-    st.caption(f"OCR Engine: `{ocr_name or 'pypdf text-only (no scan OCR)'}`")
-    st.caption("If the selected LLM is unreachable, the system safely falls back to deterministic checks.")
+    st.caption(f"OCR Engine: `{ocr_name or 'pypdf text-only'}`")
+    st.caption("RAG Vector Store: `ChromaDB` (auto-indexed from `knowledge/*.md`)")
 
 tab_citizen, tab_officer, tab_track = st.tabs([
-    "📝 1–5. Citizen Portal",
-    "🏛️ 6–7. Officer Dashboard",
-    "🔍 8. Track Status",
+    "📝 1–4. Citizen Portal",
+    "🏛️ 5–6. Officer Dashboard",
+    "🔍 7. Track & Receipt",
 ])
 
 # ==============================================================================
-# TAB 1: CITIZEN PORTAL (Steps 1 to 5)
+# TAB 1: CITIZEN PORTAL
 # ==============================================================================
 with tab_citizen:
-    # Step 1 & 2: Scheme Selection & Criteria + RAG Q&A
-    st.subheader("Step 1–2: Select Government Scheme & Ask Guidelines (RAG)")
-    scheme_names = {v["name"]: k for k, v in SCHEMES.items()}
-    chosen_scheme_name = st.selectbox("Available Scheme", list(scheme_names.keys()))
-    scheme = SCHEMES[scheme_names[chosen_scheme_name]]
+    st.subheader("Step 1–2: Select Scheme or Upload New Scheme (.md)")
+    schemes = list_available_schemes()
+    scheme_names = {v["name"]: k for k, v in schemes.items()}
+    chosen_scheme_name = st.selectbox("Available Government Schemes", list(scheme_names.keys()))
+    scheme = schemes[scheme_names[chosen_scheme_name]]
 
     with st.container(border=True):
         st.markdown(f"**{scheme['name']}** — *{scheme['department']}*")
         st.caption(scheme["description"])
-        col_c, col_d = st.columns(2)
-        with col_c:
-            st.markdown("**Eligibility Criteria:**")
-            for item in scheme["criteria"]:
-                st.write("•", item)
-        with col_d:
-            st.markdown("**Required Documents:**")
-            for doc_label in scheme["required_docs"]:
-                st.write("•", doc_label)
+        st.markdown(
+            "**Required Documents:** "
+            + ", ".join(DOC_LABELS.get(d, d) for d in scheme["required_docs"])
+        )
 
-    with st.expander("💬 Ask AI About Official Scheme Guidelines (RAG)"):
+    with st.expander("💬 Ask AI About Official Scheme Guidelines (ChromaDB RAG)"):
         rag_q = st.text_input(
             "Ask a question about eligibility, documents, or exceptions",
-            placeholder="e.g. What happens if my income certificate is expired?",
+            placeholder="e.g. What is the maximum annual income?",
         )
         if st.button("Ask Guideline Assistant") and rag_q.strip():
             llm_cfg = LLMConfig(
@@ -135,13 +136,13 @@ with tab_citizen:
                 model=st.session_state.llm_model,
                 api_key=st.session_state.llm_api_key,
             )
-            rag_ans = answer_guideline_question(rag_q, config=llm_cfg)
+            rag_ans = answer_guideline_question(rag_q, scheme_id=scheme["id"], config=llm_cfg)
             st.markdown(rag_ans["answer"])
-            st.caption("Retrieved Official Sources:")
+            st.caption("Retrieved Official Sources (ChromaDB):")
             for cite in rag_ans["citations"]:
                 st.write(f"• **{cite['section_id']} — {cite['title']}**")
 
-    # Step 3: Fill Application & Upload / Fetch Documents (DigiLocker OR OCR)
+    # Step 3: Autofill via DigiLocker OR OCR
     st.subheader("Step 3: Autofill via DigiLocker or Upload Documents (OCR)")
     input_mode = st.radio(
         "Choose how to provide documents",
@@ -183,7 +184,7 @@ with tab_citizen:
                 if st.session_state.dl_challenge is not None:
                     otp_input = st.text_input("Enter 6-digit OTP", value=DEMO_OTP, max_chars=6)
                     consent = st.checkbox(
-                        "I consent to share my DigiLocker e-documents for scholarship verification.",
+                        "I consent to share my DigiLocker e-documents for verification.",
                         value=True,
                     )
                     if st.button("Verify OTP & Autofill", type="primary"):
@@ -267,7 +268,7 @@ with tab_citizen:
 
     col1, col2 = st.columns(2)
     name = col1.text_input("Full name", key="form_name")
-    age = col2.number_input("Age", min_value=10, max_value=60, key="form_age")
+    age = col2.number_input("Age", min_value=10, max_value=100, key="form_age")
 
     col3, col4 = st.columns(2)
     income = col3.number_input("Annual family income (₹)", min_value=0, step=10000, key="form_income")
@@ -280,13 +281,13 @@ with tab_citizen:
         key="form_docs",
     )
     raw_notes = st.text_area(
-        "Extracted / Pre-parsed document text (fed to RAG + AI)",
+        "Extracted / Pre-parsed document text (fed to ChromaDB RAG + d1:3b)",
         key="form_raw_notes",
         placeholder="Auto-filled from OCR upload, or paste structured document text...",
         height=80,
     )
 
-    # Step 4 & 5: AI Document Processing (RAG) + Eligibility Evaluation Engine
+    # Step 4: Primary AI Decision (d1:3b System One + ChromaDB RAG)
     if st.button("Submit & Run AI + RAG Check", type="primary"):
         if not name.strip():
             st.error("Please enter the applicant's full name.")
@@ -306,18 +307,14 @@ with tab_citizen:
             api_key=st.session_state.llm_api_key,
         )
 
-        with st.spinner("Step 4: Running RAG + AI document processing..."):
+        with st.spinner("Running ChromaDB RAG + d1:3b System One verification..."):
             ai_result = process_documents_with_ai(
                 form_payload,
                 digilocker_docs=st.session_state.dl_docs or None,
                 raw_doc_notes=raw_notes,
                 config=llm_cfg,
+                scheme_id=scheme["id"],
             )
-
-        engine_result = check_application(
-            form_payload,
-            digilocker_docs=st.session_state.dl_docs or None,
-        )
 
         ref_no = f"SCH-{datetime.now().year}-{random.randint(10000, 99999)}"
         submitted_at = datetime.now().strftime("%d %b %Y, %I:%M %p")
@@ -343,10 +340,9 @@ with tab_citizen:
             digilocker_docs_summary=docs_summary,
             ai_findings=ai_result.to_dict(),
             engine_decision={
-                "status": engine_result.status,
-                "reasons": engine_result.reasons,
-                "checks": [asdict(c) for c in engine_result.checks],
-                "score_summary": engine_result.score_summary,
+                "status": ai_result.recommendation,
+                "reasons": ai_result.missing_or_flagged_fields or [ai_result.summary],
+                "checks": ai_result.checks,
             },
             citizen_status="PENDING_OFFICER_REVIEW",
         )
@@ -354,118 +350,138 @@ with tab_citizen:
         st.session_state.last_ref_no = ref_no
 
         st.success(
-            f"Application submitted! Reference No: **{ref_no}** — "
-            "Sent to **Officer Dashboard** for final decision."
+            f"Application checked & submitted! Reference No: **{ref_no}** — "
+            "Sent to **Officer Dashboard** (B2G) and ready for **Pre-Check Receipt** (Track tab)."
         )
 
-        c_ai, c_eng = st.columns(2)
-        with c_ai:
-            with st.container(border=True):
-                st.markdown("**Step 4: AI + RAG Processing**")
-                st.caption(
-                    f"Provider: `{ai_result.provider_used}` · Model: `{ai_result.model_used}` · "
-                    f"Confidence: `{int(ai_result.confidence * 100)}%`"
-                )
-                st.write(f"**AI Recommendation:** `{ai_result.recommendation}`")
-                st.write(ai_result.summary)
-                if ai_result.missing_or_flagged_fields:
-                    for flag in ai_result.missing_or_flagged_fields:
-                        st.warning(flag)
-        with c_eng:
-            with st.container(border=True):
-                st.markdown("**Step 5: Eligibility Engine**")
-                st.write(f"**Engine Prelim Status:** `{engine_result.status}`")
-                for reason in engine_result.reasons:
-                    st.write("•", reason)
+        with st.container(border=True):
+            st.markdown(f"**Step 4: Primary AI Decision (`{ai_result.provider_used}` · `{ai_result.model_used}`)**")
+            st.write(
+                f"**Verdict:** `{ai_result.recommendation}` · "
+                f"**Confidence:** `{int(ai_result.confidence * 100)}%`"
+            )
+            st.write(ai_result.summary)
+            if ai_result.checks:
+                for chk in ai_result.checks:
+                    badge = "✅" if chk["passed"] else "❌"
+                    st.write(f"{badge} **{chk['name']}** — {chk['detail']}")
 
         if ai_result.cited_guidelines:
-            with st.expander("📚 Official Guideline References (RAG Citations)", expanded=True):
+            with st.expander("📚 Official Guideline References (ChromaDB RAG)", expanded=True):
                 for cite in ai_result.cited_guidelines:
                     st.markdown(f"**{cite['section_id']} — {cite['title']}**")
                     st.caption(cite["text"])
 
 # ==============================================================================
-# TAB 2: OFFICER DASHBOARD (Steps 6 & 7)
+# TAB 2: OFFICER DASHBOARD (Authenticated)
 # ==============================================================================
 with tab_officer:
-    st.subheader("Step 6–7: Officer Dashboard & Final Decision")
-    apps = load_applications(STORE_PATH)
-    if not apps:
-        st.info("No applications submitted yet. Submit one in the Citizen Portal tab.")
+    st.subheader("Step 5–6: Officer Dashboard & Scheme Admin")
+    expected_passcode = os.getenv("OFFICER_PASSCODE", "govt2026")
+
+    if not st.session_state.officer_authenticated:
+        with st.container(border=True):
+            st.warning("🔒 Officer authentication required to view citizen applications or manage schemes.")
+            off_id_in = st.text_input("Officer ID", placeholder="e.g. officer", key="login_off_id")
+            off_pass_in = st.text_input("Passcode", type="password", placeholder="Demo passcode: govt2026", key="login_off_pass")
+            if st.button("Sign In as Officer", type="primary"):
+                if off_id_in.strip() and off_pass_in == expected_passcode:
+                    st.session_state.officer_authenticated = True
+                    st.session_state.officer_id = off_id_in.strip()
+                    st.rerun()
+                else:
+                    st.error("Invalid Officer ID or passcode.")
     else:
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Total", len(apps))
-        c2.metric("Pending Review", sum(1 for a in apps if a.citizen_status == "PENDING_OFFICER_REVIEW"))
-        c3.metric("Approved", sum(1 for a in apps if a.citizen_status == "APPROVED"))
-        c4.metric("Rejected / Info", sum(1 for a in apps if a.citizen_status in ("REJECTED", "NEEDS_INFO")))
+        col_hdr, col_out = st.columns([4, 1])
+        col_hdr.success(f"🔓 Signed in as **{st.session_state.officer_id}**")
+        if col_out.button("🔒 Logout"):
+            st.session_state.officer_authenticated = False
+            st.session_state.officer_id = ""
+            st.rerun()
 
-        status_filter = st.selectbox(
-            "Filter queue",
-            ["All", "PENDING_OFFICER_REVIEW", "APPROVED", "REJECTED", "NEEDS_INFO"],
-        )
-        filtered = apps if status_filter == "All" else [a for a in apps if a.citizen_status == status_filter]
+        with st.expander("➕ Upload New Scheme Guidelines (.md) — Admin Only"):
+            up_md = st.file_uploader("Upload a markdown (.md) scheme guideline file", type=["md"], key="scheme_md_up")
+            if up_md is not None and st.button("Add Scheme to ChromaDB RAG"):
+                content = up_md.getvalue().decode("utf-8", errors="ignore")
+                meta = save_uploaded_scheme_md(up_md.name, content)
+                st.success(f"Added scheme **{meta['name']}** (`{meta['id']}`) to `knowledge/` and ChromaDB!")
+                st.rerun()
 
-        for rec in filtered:
-            with st.expander(
-                f"{rec.ref_no} — {rec.applicant_name} [{rec.citizen_status}] ({rec.source})",
-                expanded=(rec.citizen_status == "PENDING_OFFICER_REVIEW"),
-            ):
-                st.caption(f"Submitted: {rec.submitted_at} | Scheme: {rec.scheme_name}")
-                col_left, col_right = st.columns(2)
-                with col_left:
-                    st.markdown("**Applicant & Documents**")
-                    st.json(rec.form_data)
-                    if rec.digilocker_docs_summary:
-                        st.markdown("**DigiLocker Verified Docs**")
-                        for d in rec.digilocker_docs_summary:
-                            st.write(f"• `{d['doc_type']}` ({d['issuer']} — `{d['doc_number']}`)")
-                with col_right:
-                    ai = rec.ai_findings
-                    eng = rec.engine_decision
-                    st.markdown("**AI + RAG Findings (Step 4)**")
-                    st.write(
-                        f"Recommendation: **{ai.get('recommendation')}** "
-                        f"({int(ai.get('confidence', 0) * 100)}% confidence)"
+        apps = load_applications(STORE_PATH)
+        if not apps:
+            st.info("No applications submitted yet. Submit one in the Citizen Portal tab.")
+        else:
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("Total", len(apps))
+            c2.metric("Pending Review", sum(1 for a in apps if a.citizen_status == "PENDING_OFFICER_REVIEW"))
+            c3.metric("Approved", sum(1 for a in apps if a.citizen_status == "APPROVED"))
+            c4.metric("Rejected / Info", sum(1 for a in apps if a.citizen_status in ("REJECTED", "NEEDS_INFO")))
+
+            status_filter = st.selectbox(
+                "Filter queue",
+                ["All", "PENDING_OFFICER_REVIEW", "APPROVED", "REJECTED", "NEEDS_INFO"],
+            )
+            filtered = apps if status_filter == "All" else [a for a in apps if a.citizen_status == status_filter]
+
+            for rec in filtered:
+                with st.expander(
+                    f"{rec.ref_no} — {rec.applicant_name} [{rec.citizen_status}] ({rec.source})",
+                    expanded=(rec.citizen_status == "PENDING_OFFICER_REVIEW"),
+                ):
+                    st.caption(f"Submitted: {rec.submitted_at} | Scheme: {rec.scheme_name}")
+                    col_left, col_right = st.columns(2)
+                    with col_left:
+                        st.markdown("**Applicant & Documents**")
+                        st.json(rec.form_data)
+                        if rec.digilocker_docs_summary:
+                            st.markdown("**DigiLocker Verified Docs**")
+                            for d in rec.digilocker_docs_summary:
+                                st.write(f"• `{d['doc_type']}` ({d['issuer']} — `{d['doc_number']}`)")
+                    with col_right:
+                        ai = rec.ai_findings
+                        st.markdown("**AI + ChromaDB RAG Findings**")
+                        st.write(
+                            f"Verdict: **{ai.get('recommendation')}** "
+                            f"({int(ai.get('confidence', 0) * 100)}% confidence)"
+                        )
+                        st.write(ai.get("summary", ""))
+                        for chk in ai.get("checks", []):
+                            badge = "✅" if chk.get("passed") else "❌"
+                            st.write(f"{badge} {chk.get('name')}: {chk.get('detail')}")
+
+                    if rec.ai_findings.get("cited_guidelines"):
+                        st.markdown("**Cited Official Guidelines (ChromaDB RAG):**")
+                        for cite in rec.ai_findings["cited_guidelines"]:
+                            st.caption(f"• **{cite['section_id']} ({cite['title']}):** {cite['text']}")
+
+                    st.divider()
+                    st.markdown("**Officer Final Decision**")
+                    officer_name = st.text_input(
+                        "Officer Name",
+                        value=rec.decided_by or "District Nodal Officer",
+                        key=f"off_name_{rec.ref_no}",
                     )
-                    st.write(ai.get("summary", ""))
-                    st.markdown("**Eligibility Engine (Step 5)**")
-                    st.write(f"Engine Status: **{eng.get('status')}**")
-                    for r in eng.get("reasons", []):
-                        st.write("•", r)
-
-                if rec.ai_findings.get("cited_guidelines"):
-                    st.markdown("**Cited Official Guidelines (RAG):**")
-                    for cite in rec.ai_findings["cited_guidelines"]:
-                        st.caption(f"• **{cite['section_id']} ({cite['title']}):** {cite['text']}")
-
-                st.divider()
-                st.markdown("**Step 7: Officer Final Decision**")
-                officer_name = st.text_input(
-                    "Officer Name",
-                    value=rec.decided_by or "District Nodal Officer",
-                    key=f"off_name_{rec.ref_no}",
-                )
-                remarks = st.text_area(
-                    "Decision Remarks / Instructions for Citizen",
-                    value=rec.officer_remarks or rec.ai_findings.get("citizen_instructions", ""),
-                    key=f"off_rem_{rec.ref_no}",
-                )
-                b1, b2, b3 = st.columns(3)
-                if b1.button("✅ Approve", key=f"app_{rec.ref_no}"):
-                    record_officer_decision(rec.ref_no, "APPROVED", remarks, officer_name, STORE_PATH)
-                    st.rerun()
-                if b2.button("❌ Reject", key=f"rej_{rec.ref_no}"):
-                    record_officer_decision(rec.ref_no, "REJECTED", remarks, officer_name, STORE_PATH)
-                    st.rerun()
-                if b3.button("⚠️ Request Info", key=f"inf_{rec.ref_no}"):
-                    record_officer_decision(rec.ref_no, "NEEDS_INFO", remarks, officer_name, STORE_PATH)
-                    st.rerun()
+                    remarks = st.text_area(
+                        "Decision Remarks / Instructions for Citizen",
+                        value=rec.officer_remarks or rec.ai_findings.get("citizen_instructions", ""),
+                        key=f"off_rem_{rec.ref_no}",
+                    )
+                    b1, b2, b3 = st.columns(3)
+                    if b1.button("✅ Approve", key=f"app_{rec.ref_no}"):
+                        record_officer_decision(rec.ref_no, "APPROVED", remarks, officer_name, STORE_PATH)
+                        st.rerun()
+                    if b2.button("❌ Reject", key=f"rej_{rec.ref_no}"):
+                        record_officer_decision(rec.ref_no, "REJECTED", remarks, officer_name, STORE_PATH)
+                        st.rerun()
+                    if b3.button("⚠️ Request Info", key=f"inf_{rec.ref_no}"):
+                        record_officer_decision(rec.ref_no, "NEEDS_INFO", remarks, officer_name, STORE_PATH)
+                        st.rerun()
 
 # ==============================================================================
-# TAB 3: CITIZEN STATUS TRACKING (Step 8)
+# TAB 3: TRACK & RECEIPT
 # ==============================================================================
 with tab_track:
-    st.subheader("Step 8: Track Application Status")
+    st.subheader("Step 7: Track Application Status & Pre-Check Receipt")
     apps = load_applications(STORE_PATH)
     default_ref = st.session_state.last_ref_no or (apps[0].ref_no if apps else "")
     lookup_ref = st.text_input("Enter Reference Number", value=default_ref, placeholder="e.g. SCH-2026-12345")
@@ -487,7 +503,7 @@ with tab_track:
             <div style="background:white; border-left:8px solid {colour}; padding:16px 20px;
                         border-radius:8px; box-shadow:0 1px 4px rgba(0,0,0,.12); margin-top:12px;">
               <div style="font-size:13px; color:#666;">
-                Reference No: {rec.ref_no} &nbsp;|&nbsp; Submitted: {rec.submitted_at}
+                Reference No: {rec.ref_no} &nbsp;|&nbsp; Scheme: {html.escape(rec.scheme_name)} &nbsp;|&nbsp; {rec.submitted_at}
               </div>
               <div style="font-size:22px; font-weight:700; color:{colour}; margin-top:6px;">{icon} {label}</div>
               <div style="font-size:15px; color:#1A1A2E; margin-top:4px;">Applicant: {applicant_safe}</div>
@@ -497,9 +513,7 @@ with tab_track:
             if rec.officer_remarks:
                 st.info(f"**Officer Instructions ({rec.decided_by or 'Officer'}):** {rec.officer_remarks}")
             else:
-                st.info(f"**AI Preliminary Guidance:** {rec.ai_findings.get('citizen_instructions', '')}")
-
-            from backend.rules import Decision, VerificationCheck
+                st.info(f"**AI Pre-Check Guidance:** {rec.ai_findings.get('citizen_instructions', '')}")
 
             checks = [VerificationCheck(**c) for c in rec.engine_decision.get("checks", [])]
             stored_decision = Decision(
@@ -523,6 +537,6 @@ with tab_track:
 
 st.markdown("---")
 st.caption(
-    f"Govt Office AI Prototype · Scholarship Checking Scheme · "
-    f"OCR + RAG + {st.session_state.llm_provider} ({st.session_state.llm_model}) Ready"
+    f"Govt Office AI Prototype · Multi-Scheme (ChromaDB RAG) · "
+    f"OCR + {st.session_state.llm_provider} ({st.session_state.llm_model}) Ready"
 )

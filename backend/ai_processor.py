@@ -1,12 +1,8 @@
-"""System One (Ollama d1:3b /v1/systemone) + Deterministic Guardrail + RAG Explainer.
+"""System One (Ollama d1:3b /v1/systemone) + ChromaDB RAG Primary Decision Engine.
 
-Supports:
-- Ollama System One API (`POST /v1/systemone` with `d1:3b`): returns typed
-  structured choices (`APPROVE`/`REJECT`/`NEEDS_INFO`), boolean checks, and
-  real calibrated probabilities without token-generation overhead.
-- Standard Ollama chat (`POST /api/chat`)
-- Cloud API placeholder (`gemini` / `openai_compatible`)
-- Deterministic fallback (`backend.rules.check_application`)
+In `systemone` mode, `d1:3b` evaluates all 5 verification dimensions directly
+from the ChromaDB-retrieved official scheme guidelines without calling
+hardcoded `rules.py` eligibility logic.
 """
 
 from dataclasses import asdict, dataclass, field
@@ -35,6 +31,7 @@ class AIProcessingResult:
     missing_or_flagged_fields: list[str] = field(default_factory=list)
     semantic_notes: list[str] = field(default_factory=list)
     cited_guidelines: list[dict] = field(default_factory=list)
+    checks: list[dict] = field(default_factory=list)
     recommendation: str = "NEEDS_INFO"  # APPROVE | REJECT | NEEDS_INFO
     confidence: float = 0.85
     summary: str = ""
@@ -54,7 +51,7 @@ def _build_rag_query(form_data: dict, digilocker_docs: list[DigiLockerDocument] 
         " ".join(form_data.get("documents", [])),
     ]
     if digilocker_docs:
-        parts.append("expiry signature name consistency")
+        parts.append("expiry signature name consistency mandatory documents")
     return " ".join(parts)
 
 
@@ -63,6 +60,7 @@ def _build_systemone_state(
     digilocker_docs: list[DigiLockerDocument] | None,
     retrieved_sections: list[dict],
     raw_doc_notes: str,
+    scheme_id: str,
 ) -> str:
     today = date.today()
     docs_summary = [
@@ -76,12 +74,10 @@ def _build_systemone_state(
         }
         for d in (digilocker_docs or [])
     ]
-    provided = set(form_data.get("documents", []))
-    missing = [d for d in ("aadhaar", "income_certificate", "marksheet") if d not in provided]
     state_obj = {
+        "scheme_id": scheme_id,
         "current_date": today.isoformat(),
         "applicant_form": form_data,
-        "missing_required_documents": missing,
         "digilocker_documents": docs_summary,
         "additional_document_text": raw_doc_notes.strip(),
         "official_guidelines": [
@@ -92,19 +88,26 @@ def _build_systemone_state(
 
 
 def _call_systemone(state_text: str, config: LLMConfig) -> dict:
-    """Call Ollama's /v1/systemone endpoint with d1:3b."""
+    """Call Ollama's /v1/systemone endpoint with d1:3b across all 5 verification dimensions."""
     url = f"{config.ollama_base_url}/v1/systemone"
     body = json.dumps({
         "model": config.model,
         "state": state_text,
         "questions": {
-            "decision": {
+            "documents_complete": {
                 "type": "choice",
-                "instructions": "Select the scholarship application decision based on the guidelines and applicant data.",
+                "instructions": "Are all mandatory documents required by the official guidelines present?",
                 "criteria": {
-                    "APPROVE": "All 3 required documents present, valid/unexpired, names consistent, age 17-25, annual_income <= 250000, marks_percent >= 60",
-                    "REJECT": "All 3 required documents present and valid/unexpired, but age, annual_income, or marks_percent fail eligibility limits",
-                    "NEEDS_INFO": "One or more required documents are missing, expired (is_expired=true), or have a name/record mismatch",
+                    "complete": "All mandatory documents listed in the guidelines are submitted",
+                    "incomplete": "One or more mandatory documents are missing",
+                },
+            },
+            "documents_valid": {
+                "type": "choice",
+                "instructions": "Are all submitted documents valid and unexpired as of current_date?",
+                "criteria": {
+                    "valid": "All documents are unexpired (is_expired is false or null)",
+                    "expired_or_invalid": "A time-bound document is expired (is_expired is true)",
                 },
             },
             "name_consistent": {
@@ -113,6 +116,23 @@ def _call_systemone(state_text: str, config: LLMConfig) -> dict:
                 "criteria": {
                     "consistent": "All document names match the applicant name",
                     "mismatch": "A document has a different or abbreviated name",
+                },
+            },
+            "eligibility_met": {
+                "type": "choice",
+                "instructions": "Does the applicant satisfy the scheme's age, income, and academic/merit criteria?",
+                "criteria": {
+                    "eligible": "Applicant meets all numeric/statutory criteria in the guidelines",
+                    "ineligible": "Applicant fails one or more criteria (e.g. age, income ceiling, or marks)",
+                },
+            },
+            "decision": {
+                "type": "choice",
+                "instructions": "Select the overall application decision based on the official guidelines.",
+                "criteria": {
+                    "APPROVE": "documents_complete=complete, documents_valid=valid, name_consistent=consistent, and eligibility_met=eligible",
+                    "REJECT": "Documents are complete and valid, but eligibility_met=ineligible",
+                    "NEEDS_INFO": "documents_complete=incomplete, documents_valid=expired_or_invalid, or name_consistent=mismatch",
                 },
             },
         },
@@ -128,7 +148,6 @@ def _call_systemone(state_text: str, config: LLMConfig) -> dict:
 
 
 def _extract_systemone_answer(raw: dict, question_key: str) -> tuple[str | None, float | None]:
-    """Extract (chosen_label, probability) from Ollama /v1/systemone response."""
     answers = raw.get("answers") or raw.get("results") or raw
     entry = answers.get(question_key)
     if isinstance(entry, dict):
@@ -143,33 +162,26 @@ def _extract_systemone_answer(raw: dict, question_key: str) -> tuple[str | None,
 
 def _build_explainer_prompt(
     form_data: dict,
-    system1_decision: Decision,
     retrieved_sections: list[dict],
     raw_doc_notes: str,
 ) -> str:
-    verdict = _STATUS_TO_REC.get(system1_decision.status, "NEEDS_INFO")
-    checks_payload = [
-        {"name": c.name, "passed": c.passed, "detail": c.detail, "category": c.category}
-        for c in system1_decision.checks
-    ]
     payload = {
-        "system1_authoritative_verdict": verdict,
-        "system1_reasons": system1_decision.reasons,
-        "system1_checks": checks_payload,
         "retrieved_official_guidelines": retrieved_sections,
         "applicant_form": form_data,
         "additional_document_text": raw_doc_notes.strip(),
     }
     return (
-        "You are a government scheme explanation assistant. "
-        "The deterministic System 1 Decision Model has already computed `system1_authoritative_verdict` "
-        "and `system1_checks`. Cite the relevant Section IDs and output ONLY valid JSON with these keys:\n"
+        "You are a government scheme verification assistant. "
+        "Evaluate the application against the retrieved official guideline sections, cite Section IDs, "
+        "and return ONLY valid JSON with these keys:\n"
         '{\n'
+        '  "recommendation": "APPROVE" | "REJECT" | "NEEDS_INFO",\n'
+        '  "confidence": float,\n'
         '  "semantic_notes": [str],\n'
         '  "summary": str,\n'
         '  "citizen_instructions": str\n'
         '}\n\n'
-        f"Verified Case Data:\n{json.dumps(payload, indent=2)}"
+        f"Case Data:\n{json.dumps(payload, indent=2)}"
     )
 
 
@@ -194,7 +206,7 @@ def _call_ollama(prompt: str, config: LLMConfig) -> dict:
 
 
 def _call_cloud_placeholder(prompt: str, config: LLMConfig) -> dict:
-    """Placeholder for Gemini / OpenAI-compatible API when LLM_API_KEY is configured."""
+    """Placeholder for BYOK cloud endpoints (Typesafe Jev / Gemini / OpenAI-compatible)."""
     if not config.api_key or config.api_key == "your-api-key-here":
         raise RuntimeError("Cloud LLM API key placeholder is not configured.")
     raise NotImplementedError(
@@ -202,39 +214,36 @@ def _call_cloud_placeholder(prompt: str, config: LLMConfig) -> dict:
     )
 
 
-def _deterministic_explainer_fallback(
+def _deterministic_fallback(
     form_data: dict,
-    system1_decision: Decision,
     digilocker_docs: list[DigiLockerDocument] | None,
     raw_doc_notes: str,
     cited_guidelines: list[dict],
     reason: str = "",
 ) -> AIProcessingResult:
-    verdict = _STATUS_TO_REC.get(system1_decision.status, "NEEDS_INFO")
-    confidence = float(system1_decision.score_summary.get("calibrated_confidence", 0.85))
-    flagged = [c.detail for c in system1_decision.checks if not c.passed]
+    decision: Decision = check_application(form_data, digilocker_docs=digilocker_docs)
+    verdict = _STATUS_TO_REC.get(decision.status, "NEEDS_INFO")
+    confidence = float(decision.score_summary.get("calibrated_confidence", 0.85))
+    flagged = [c.detail for c in decision.checks if not c.passed]
+    checks = [asdict(c) for c in decision.checks]
 
-    notes = [f"Evaluated {len(system1_decision.checks)} deterministic rule/document check(s)."]
-    if digilocker_docs:
-        notes.append(f"Verified {len(digilocker_docs)} structured DigiLocker e-document(s).")
-    elif raw_doc_notes.strip():
-        notes.append("Included extracted OCR/document text in review.")
+    notes = [f"Offline fallback evaluated {len(checks)} check(s)."]
     if reason:
-        notes.append(f"Fallback active ({reason}).")
+        notes.append(f"Fallback reason: {reason}")
 
     if verdict == "APPROVE":
-        summary = "All documents, cross-checks, and statutory eligibility criteria (Sections 2–5) are satisfied."
+        summary = "All documents, cross-checks, and scheme criteria are satisfied."
         instructions = "No further action needed. Application forwarded for final officer sign-off."
     elif verdict == "REJECT":
-        summary = "All required documents were checked, but eligibility criteria were not met: " + "; ".join(system1_decision.reasons)
-        instructions = "Review the eligibility thresholds (Age 17–25, Income <= ₹2,50,000, Marks >= 60%)."
+        summary = "Eligibility criteria not met: " + "; ".join(decision.reasons)
+        instructions = "Review the scheme eligibility criteria in the guideline sections."
     else:
-        summary = "Application needs additional or corrected documentation: " + "; ".join(system1_decision.reasons)
+        summary = "Additional or corrected documentation needed: " + "; ".join(decision.reasons)
         instructions = "Please upload or renew the flagged document(s) and re-submit."
 
     return AIProcessingResult(
-        provider_used="system1-fallback",
-        model_used="deterministic-decision-v1",
+        provider_used="fallback",
+        model_used="deterministic-rules-v1",
         extracted_fields={
             "name": form_data.get("name", ""),
             "age": int(form_data.get("age", 0)),
@@ -244,6 +253,7 @@ def _deterministic_explainer_fallback(
         missing_or_flagged_fields=flagged,
         semantic_notes=notes,
         cited_guidelines=cited_guidelines,
+        checks=checks,
         recommendation=verdict,
         confidence=confidence,
         summary=summary,
@@ -257,47 +267,82 @@ def process_documents_with_ai(
     digilocker_docs: list[DigiLockerDocument] | None = None,
     raw_doc_notes: str = "",
     config: LLMConfig | None = None,
+    scheme_id: str = "scholarship",
 ) -> AIProcessingResult:
-    """Run System One (d1:3b /v1/systemone) + deterministic rules + RAG citations."""
+    """Run ChromaDB RAG + d1:3b System One as primary decision-maker."""
     cfg = config or LLMConfig.from_env()
 
-    guardrail = check_application(form_data, digilocker_docs=digilocker_docs)
-    guardrail_verdict = _STATUS_TO_REC.get(guardrail.status, "NEEDS_INFO")
-    guardrail_conf = float(guardrail.score_summary.get("calibrated_confidence", 0.85))
-    flagged = [c.detail for c in guardrail.checks if not c.passed]
-
-    retrieved_chunks = retrieve_guidelines(_build_rag_query(form_data, digilocker_docs), top_k=3)
+    retrieved_chunks = retrieve_guidelines(
+        _build_rag_query(form_data, digilocker_docs),
+        scheme_id=scheme_id,
+        top_k=3,
+        config=cfg,
+    )
     cited = [
         {"section_id": c.section_id, "title": c.title, "text": c.text}
         for c in retrieved_chunks
     ]
 
     if cfg.provider == "mock":
-        return _deterministic_explainer_fallback(
-            form_data, guardrail, digilocker_docs, raw_doc_notes, cited, reason="mock mode"
+        return _deterministic_fallback(
+            form_data, digilocker_docs, raw_doc_notes, cited, reason="mock mode"
         )
 
     try:
         if cfg.provider == "systemone":
-            state_text = _build_systemone_state(form_data, digilocker_docs, cited, raw_doc_notes)
+            state_text = _build_systemone_state(
+                form_data, digilocker_docs, cited, raw_doc_notes, scheme_id=scheme_id
+            )
             raw = _call_systemone(state_text, cfg)
+
+            doc_comp, p_comp = _extract_systemone_answer(raw, "documents_complete")
+            doc_val, p_val = _extract_systemone_answer(raw, "documents_valid")
+            name_con, p_name = _extract_systemone_answer(raw, "name_consistent")
+            elig_met, p_elig = _extract_systemone_answer(raw, "eligibility_met")
             d1_choice, d1_prob = _extract_systemone_answer(raw, "decision")
-            name_choice, name_prob = _extract_systemone_answer(raw, "name_consistent")
-            rec = d1_choice if d1_choice in ("APPROVE", "REJECT", "NEEDS_INFO") else guardrail_verdict
-            conf = d1_prob if d1_prob is not None else guardrail_conf
-            notes = [
-                f"d1:3b System One decision: {rec} (p={conf:.3f})",
-                f"d1:3b name_consistent: {name_choice} (p={name_prob:.3f})" if name_prob is not None else f"d1:3b name_consistent: {name_choice}",
+
+            rec = d1_choice if d1_choice in ("APPROVE", "REJECT", "NEEDS_INFO") else "NEEDS_INFO"
+            conf = d1_prob if d1_prob is not None else 0.85
+
+            checks = [
+                {
+                    "name": "Document Completeness (d1:3b)",
+                    "passed": doc_comp == "complete",
+                    "detail": f"d1:3b={doc_comp}" + (f" (p={p_comp:.2f})" if p_comp is not None else ""),
+                    "category": "document",
+                },
+                {
+                    "name": "Document Validity & Expiry (d1:3b)",
+                    "passed": doc_val == "valid",
+                    "detail": f"d1:3b={doc_val}" + (f" (p={p_val:.2f})" if p_val is not None else ""),
+                    "category": "cross_check",
+                },
+                {
+                    "name": "Cross-Document Name Match (d1:3b)",
+                    "passed": name_con == "consistent",
+                    "detail": f"d1:3b={name_con}" + (f" (p={p_name:.2f})" if p_name is not None else ""),
+                    "category": "cross_check",
+                },
+                {
+                    "name": "Scheme Eligibility Criteria (d1:3b)",
+                    "passed": elig_met == "eligible",
+                    "detail": f"d1:3b={elig_met}" + (f" (p={p_elig:.2f})" if p_elig is not None else ""),
+                    "category": "eligibility",
+                },
             ]
+            flagged = [f"{c['name']}: {c['detail']}" for c in checks if not c["passed"]]
+            notes = [f"{c['name']} -> {c['detail']}" for c in checks]
+
             if rec == "APPROVE":
-                summary = "d1:3b System One approved the application after verifying documents, consistency, and eligibility guidelines."
-                instructions = "No further action needed. Application forwarded for final officer sign-off."
+                summary = "d1:3b System One approved the application against the retrieved scheme guidelines."
+                instructions = "No further action needed. Application forwarded for officer sign-off."
             elif rec == "REJECT":
                 summary = "d1:3b System One rejected the application based on scheme eligibility guidelines."
-                instructions = "Review the eligibility thresholds (Age 17–25, Income <= ₹2,50,000, Marks >= 60%)."
+                instructions = "Review the scheme eligibility criteria in the cited guideline sections."
             else:
-                summary = "d1:3b System One flagged missing, expired, or inconsistent documentation (NEEDS_INFO)."
+                summary = "d1:3b System One flagged missing, expired, or inconsistent documentation."
                 instructions = "Please upload, renew, or correct the flagged document(s) and re-submit."
+
             return AIProcessingResult(
                 provider_used="systemone",
                 model_used=cfg.model,
@@ -310,6 +355,7 @@ def process_documents_with_ai(
                 missing_or_flagged_fields=flagged,
                 semantic_notes=notes,
                 cited_guidelines=cited,
+                checks=checks,
                 recommendation=rec,
                 confidence=conf,
                 summary=summary,
@@ -318,15 +364,18 @@ def process_documents_with_ai(
                 raw_systemone=raw,
             )
 
+        prompt = _build_explainer_prompt(form_data, cited, raw_doc_notes)
         if cfg.provider == "ollama":
-            prompt = _build_explainer_prompt(form_data, guardrail, cited, raw_doc_notes)
             parsed = _call_ollama(prompt, cfg)
         else:
-            prompt = _build_explainer_prompt(form_data, guardrail, cited, raw_doc_notes)
             parsed = _call_cloud_placeholder(prompt, cfg)
 
+        rec = str(parsed.get("recommendation", "NEEDS_INFO")).upper()
+        if rec not in ("APPROVE", "REJECT", "NEEDS_INFO"):
+            rec = "NEEDS_INFO"
+
         return AIProcessingResult(
-            provider_used=f"system1+{cfg.provider}",
+            provider_used=cfg.provider,
             model_used=cfg.model,
             extracted_fields={
                 "name": form_data.get("name", ""),
@@ -334,21 +383,21 @@ def process_documents_with_ai(
                 "annual_income": int(form_data.get("annual_income", 0)),
                 "marks_percent": int(form_data.get("marks_percent", 0)),
             },
-            missing_or_flagged_fields=flagged,
+            missing_or_flagged_fields=[],
             semantic_notes=list(parsed.get("semantic_notes") or []),
             cited_guidelines=cited,
-            recommendation=guardrail_verdict,
-            confidence=guardrail_conf,
-            summary=str(parsed.get("summary", "System 1 + RAG assessment completed.")),
+            checks=[],
+            recommendation=rec,
+            confidence=float(parsed.get("confidence", 0.85)),
+            summary=str(parsed.get("summary", "AI assessment completed.")),
             citizen_instructions=str(
                 parsed.get("citizen_instructions", "Track your application status below.")
             ),
             used_fallback=False,
         )
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, KeyError, ValueError, RuntimeError, NotImplementedError) as exc:
-        return _deterministic_explainer_fallback(
+        return _deterministic_fallback(
             form_data,
-            guardrail,
             digilocker_docs,
             raw_doc_notes,
             cited,

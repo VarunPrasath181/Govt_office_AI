@@ -1,21 +1,18 @@
-"""RAG retriever and guideline Q&A over official scheme guidelines."""
+"""ChromaDB-backed RAG retriever and multi-scheme markdown loader."""
 
 from dataclasses import asdict, dataclass
-import math
+import hashlib
+import json
 from pathlib import Path
 import re
+import urllib.request
+
+import chromadb
 
 from backend.config import LLMConfig
 
-DEFAULT_GUIDELINES_PATH = (
-    Path(__file__).resolve().parent.parent / "knowledge" / "scholarship_guidelines.md"
-)
-
-_STOPWORDS = {
-    "the", "a", "an", "is", "are", "was", "were", "be", "to", "of", "and",
-    "or", "in", "on", "for", "with", "by", "as", "at", "from", "that", "this",
-    "it", "if", "can", "i", "my", "do", "what", "how", "when", "must", "should",
-}
+KNOWLEDGE_DIR = Path(__file__).resolve().parent.parent / "knowledge"
+CHROMA_DIR = Path(__file__).resolve().parent.parent / ".chroma_db"
 
 
 @dataclass
@@ -23,103 +20,219 @@ class GuidelineChunk:
     section_id: str
     title: str
     text: str
+    scheme_id: str = "scholarship"
     source: str = "scholarship_guidelines.md"
 
     def to_dict(self) -> dict:
         return asdict(self)
 
 
-def _tokenize(text: str) -> list[str]:
-    tokens = re.findall(r"[a-z0-9]+", text.lower())
-    return [t for t in tokens if t not in _STOPWORDS and len(t) > 1]
+def _parse_scheme_metadata(content: str, filename: str) -> dict:
+    def _field(label: str, default: str = "") -> str:
+        m = re.search(rf"\*\*{re.escape(label)}:\*\*\s*(.+)", content, re.IGNORECASE)
+        return m.group(1).strip() if m else default
+
+    stem = Path(filename).stem.replace("_guidelines", "")
+    scheme_id = _field("Scheme ID", stem).lower().replace(" ", "_")
+    scheme_name = _field("Scheme Name", stem.replace("_", " ").title())
+    department = _field("Issuing Authority", "Government Department")
+    summary = _field("Summary", "Official government welfare scheme.")
+    req_raw = _field("Required Documents", "aadhaar, income_certificate")
+    required_docs = [d.strip().lower() for d in req_raw.split(",") if d.strip()]
+    return {
+        "id": scheme_id,
+        "name": scheme_name,
+        "department": department,
+        "description": summary,
+        "required_docs": required_docs,
+        "filename": filename,
+    }
 
 
-def load_guideline_chunks(path: Path | None = None) -> list[GuidelineChunk]:
+def list_available_schemes(knowledge_dir: Path | None = None) -> dict[str, dict]:
+    """Auto-discover all government schemes from markdown files in knowledge/."""
+    target_dir = knowledge_dir or KNOWLEDGE_DIR
+    schemes: dict[str, dict] = {}
+    if not target_dir.exists():
+        return schemes
+    for md_file in sorted(target_dir.glob("*.md")):
+        content = md_file.read_text(encoding="utf-8")
+        meta = _parse_scheme_metadata(content, md_file.name)
+        schemes[meta["id"]] = meta
+    return schemes
+
+
+def load_guideline_chunks(
+    scheme_id: str | None = None,
+    knowledge_dir: Path | None = None,
+) -> list[GuidelineChunk]:
     """Parse markdown guidelines into section-level chunks."""
-    target = path or DEFAULT_GUIDELINES_PATH
-    if not target.exists():
+    target_dir = knowledge_dir or KNOWLEDGE_DIR
+    if not target_dir.exists():
         return []
-    content = target.read_text(encoding="utf-8")
-    sections = re.split(r"(?=^##\s+)", content, flags=re.MULTILINE)
     chunks: list[GuidelineChunk] = []
-    for raw in sections:
-        raw = raw.strip()
-        if not raw.startswith("## "):
+    for md_file in sorted(target_dir.glob("*.md")):
+        content = md_file.read_text(encoding="utf-8")
+        meta = _parse_scheme_metadata(content, md_file.name)
+        if scheme_id and meta["id"] != scheme_id:
             continue
-        lines = raw.splitlines()
-        heading = lines[0].lstrip("#").strip()
-        body = "\n".join(lines[1:]).strip()
-        match = re.match(r"^(Section\s+\d+)\s*:\s*(.+)$", heading, re.IGNORECASE)
-        if match:
-            sec_id, title = match.group(1), match.group(2).strip()
-        else:
-            sec_id, title = heading, heading
-        chunks.append(GuidelineChunk(section_id=sec_id, title=title, text=body))
+        sections = re.split(r"(?=^##\s+)", content, flags=re.MULTILINE)
+        for raw in sections:
+            raw = raw.strip()
+            if not raw.startswith("## "):
+                continue
+            lines = raw.splitlines()
+            heading = lines[0].lstrip("#").strip()
+            body = "\n".join(lines[1:]).strip()
+            match = re.match(r"^(Section\s+\d+)\s*:\s*(.+)$", heading, re.IGNORECASE)
+            if match:
+                sec_id, title = match.group(1), match.group(2).strip()
+            else:
+                sec_id, title = heading, heading
+            chunks.append(
+                GuidelineChunk(
+                    section_id=sec_id,
+                    title=title,
+                    text=body,
+                    scheme_id=meta["id"],
+                    source=md_file.name,
+                )
+            )
     return chunks
+
+
+def _deterministic_embedding(text: str, dim: int = 128) -> list[float]:
+    """Lightweight deterministic character/word hash embedding fallback."""
+    vec = [0.0] * dim
+    tokens = re.findall(r"[a-z0-9]+", text.lower())
+    for tok in tokens:
+        idx = int(hashlib.md5(tok.encode("utf-8")).hexdigest(), 16) % dim
+        vec[idx] += 1.0
+    norm = sum(v * v for v in vec) ** 0.5 or 1.0
+    return [v / norm for v in vec]
+
+
+def _embed_texts(texts: list[str], config: LLMConfig | None = None) -> list[list[float]]:
+    """Embed texts using Ollama nomic-embed-text if available, else deterministic fallback."""
+    cfg = config or LLMConfig.from_env()
+    embeddings: list[list[float]] = []
+    try:
+        for txt in texts:
+            body = json.dumps({"model": "nomic-embed-text", "prompt": txt}).encode("utf-8")
+            req = urllib.request.Request(
+                f"{cfg.ollama_base_url}/api/embeddings",
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            embeddings.append(data["embedding"])
+        if len(embeddings) == len(texts):
+            return embeddings
+    except Exception:
+        pass
+    return [_deterministic_embedding(t) for t in texts]
+
+
+def _get_chroma_collection(
+    knowledge_dir: Path | None = None,
+    persist_dir: Path | None = None,
+    config: LLMConfig | None = None,
+):
+    """Build or refresh a ChromaDB collection from all markdown files in knowledge/."""
+    chunks = load_guideline_chunks(knowledge_dir=knowledge_dir)
+    if persist_dir is not None:
+        client = chromadb.PersistentClient(path=str(persist_dir))
+    else:
+        client = chromadb.EphemeralClient()
+
+    collection_name = "govt_schemes_rag"
+    try:
+        client.delete_collection(collection_name)
+    except Exception:
+        pass
+    collection = client.create_collection(name=collection_name)
+
+    if chunks:
+        docs = [f"{c.section_id}: {c.title}\n{c.text}" for c in chunks]
+        ids = [f"{c.scheme_id}_{c.section_id.replace(' ', '_')}_{i}" for i, c in enumerate(chunks)]
+        metadatas = [
+            {
+                "scheme_id": c.scheme_id,
+                "section_id": c.section_id,
+                "title": c.title,
+                "source": c.source,
+            }
+            for c in chunks
+        ]
+        embeddings = _embed_texts(docs, config=config)
+        collection.add(ids=ids, documents=docs, metadatas=metadatas, embeddings=embeddings)
+        return collection, chunks, len(embeddings[0])
+    return collection, chunks, 128
+
+
+def save_uploaded_scheme_md(filename: str, content: str, knowledge_dir: Path | None = None) -> dict:
+    """Save an uploaded .md scheme guideline file into knowledge/ and return its metadata."""
+    target_dir = knowledge_dir or KNOWLEDGE_DIR
+    target_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = Path(filename).name
+    if not safe_name.lower().endswith(".md"):
+        safe_name = f"{safe_name}.md"
+    out_path = target_dir / safe_name
+    out_path.write_text(content, encoding="utf-8")
+    return _parse_scheme_metadata(content, safe_name)
 
 
 def retrieve_guidelines(
     query: str,
+    scheme_id: str | None = "scholarship",
     top_k: int = 3,
-    path: Path | None = None,
+    knowledge_dir: Path | None = None,
+    config: LLMConfig | None = None,
 ) -> list[GuidelineChunk]:
-    """Retrieve top-k most relevant guideline sections using TF-IDF cosine similarity."""
-    chunks = load_guideline_chunks(path)
+    """Retrieve top-k relevant guideline sections from ChromaDB."""
+    collection, chunks, expected_dim = _get_chroma_collection(knowledge_dir=knowledge_dir, config=config)
     if not chunks:
         return []
 
-    query_tokens = _tokenize(query)
-    if not query_tokens:
-        return chunks[:top_k]
+    q_emb = _embed_texts([query], config=config)[0]
+    if len(q_emb) != expected_dim:
+        q_emb = _deterministic_embedding(query, dim=expected_dim)
+    where_filter = {"scheme_id": scheme_id} if scheme_id else None
+    results = collection.query(
+        query_embeddings=[q_emb],
+        n_results=min(top_k, len(chunks)),
+        where=where_filter,
+    )
 
-    doc_tokens = [_tokenize(f"{c.section_id} {c.title} {c.text}") for c in chunks]
-    num_docs = len(chunks)
-
-    # Document frequency
-    df: dict[str, int] = {}
-    for toks in doc_tokens:
-        for tok in set(toks):
-            df[tok] = df.get(tok, 0) + 1
-
-    def tfidf_vec(toks: list[str]) -> dict[str, float]:
-        tf: dict[str, int] = {}
-        for t in toks:
-            tf[t] = tf.get(t, 0) + 1
-        vec: dict[str, float] = {}
-        for t, count in tf.items():
-            idf = math.log((num_docs + 1) / (df.get(t, 0) + 1)) + 1.0
-            vec[t] = (count / max(len(toks), 1)) * idf
-        return vec
-
-    q_vec = tfidf_vec(query_tokens)
-    q_norm = math.sqrt(sum(v * v for v in q_vec.values())) or 1.0
-
-    scored: list[tuple[float, GuidelineChunk]] = []
-    for chunk, toks in zip(chunks, doc_tokens):
-        d_vec = tfidf_vec(toks)
-        d_norm = math.sqrt(sum(v * v for v in d_vec.values())) or 1.0
-        dot = sum(q_vec[t] * d_vec.get(t, 0.0) for t in q_vec)
-        score = dot / (q_norm * d_norm)
-        scored.append((score, chunk))
-
-    scored.sort(key=lambda item: item[0], reverse=True)
-    top_score = scored[0][0] if scored else 0.0
-    if top_score <= 0.0:
-        return [chunk for _, chunk in scored[:1]]
-    filtered = [
-        chunk for score, chunk in scored[:top_k]
-        if score > 0.0 and score >= 0.35 * top_score
-    ]
-    return filtered or [scored[0][1]]
+    metadatas = (results.get("metadatas") or [[]])[0]
+    documents = (results.get("documents") or [[]])[0]
+    out: list[GuidelineChunk] = []
+    for meta, doc in zip(metadatas, documents):
+        body = doc.split("\n", 1)[1] if "\n" in doc else doc
+        out.append(
+            GuidelineChunk(
+                section_id=meta["section_id"],
+                title=meta["title"],
+                text=body,
+                scheme_id=meta["scheme_id"],
+                source=meta["source"],
+            )
+        )
+    return out
 
 
 def answer_guideline_question(
     question: str,
+    scheme_id: str | None = "scholarship",
     config: LLMConfig | None = None,
-    path: Path | None = None,
+    knowledge_dir: Path | None = None,
 ) -> dict:
-    """Answer a citizen's question about scheme rules using RAG + System One / LLM (with fallback)."""
-    retrieved = retrieve_guidelines(question, top_k=3, path=path)
+    """Answer a citizen's question about scheme rules using ChromaDB RAG + System One / LLM."""
+    retrieved = retrieve_guidelines(
+        question, scheme_id=scheme_id, top_k=3, knowledge_dir=knowledge_dir, config=config
+    )
     citations = [
         {"section_id": c.section_id, "title": c.title, "text": c.text}
         for c in retrieved
@@ -134,13 +247,7 @@ def answer_guideline_question(
     cfg = config or LLMConfig.from_env()
     if cfg.provider == "systemone":
         try:
-            import json
-            import urllib.request
-
-            criteria = {
-                c.section_id: f"{c.title}: {c.text[:180]}"
-                for c in retrieved
-            }
+            criteria = {c.section_id: f"{c.title}: {c.text[:180]}" for c in retrieved}
             body = json.dumps({
                 "model": cfg.model,
                 "state": f"Citizen question: {question}",
@@ -175,9 +282,6 @@ def answer_guideline_question(
 
     if cfg.provider == "ollama":
         try:
-            import json
-            import urllib.request
-
             context = "\n\n".join(f"[{c.section_id}: {c.title}]\n{c.text}" for c in retrieved)
             prompt = (
                 "You are a helpful government scheme assistant. Answer the citizen's question "
@@ -207,7 +311,6 @@ def answer_guideline_question(
         except Exception:
             pass
 
-    # Deterministic RAG fallback: return concise grounded summary from top sections
     top = retrieved[0]
     return {
         "answer": f"Based on **{top.section_id} ({top.title})**: {top.text}",

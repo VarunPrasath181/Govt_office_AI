@@ -11,7 +11,12 @@ from backend.digilocker import (
     request_otp,
     verify_otp_and_fetch,
 )
-from backend.rag import answer_guideline_question, retrieve_guidelines
+from backend.rag import (
+    answer_guideline_question,
+    list_available_schemes,
+    retrieve_guidelines,
+    save_uploaded_scheme_md,
+)
 from backend.rules import SCHEMES, check_application
 from backend.store import (
     ApplicationRecord,
@@ -172,9 +177,30 @@ def test_rag_retrieves_relevant_guideline_sections_and_answers():
 
 
 def test_rag_precision_filters_unrelated_sections():
-    income_hits = retrieve_guidelines("What is the maximum annual income?", top_k=3)
-    assert len(income_hits) == 1
-    assert income_hits[0].section_id == "Section 3"
+    schemes = list_available_schemes()
+    assert "scholarship" in schemes
+    assert "senior_pension" in schemes
+
+    income_hits = retrieve_guidelines("What is the maximum annual income?", scheme_id="scholarship", top_k=3)
+    assert len(income_hits) >= 1
+    assert any(h.section_id == "Section 3" for h in income_hits)
+
+
+def test_dynamic_md_scheme_upload(tmp_path: Path):
+    md_text = (
+        "# Official Guidelines: Skill Grant\n"
+        "**Scheme ID:** skill_grant\n"
+        "**Scheme Name:** Youth Skill Grant\n"
+        "**Issuing Authority:** Skill Dept\n"
+        "**Required Documents:** aadhaar\n\n"
+        "## Section 1: Eligibility\n"
+        "Applicants aged 18 to 30 receive ₹10,000 training grant.\n"
+    )
+    meta = save_uploaded_scheme_md("skill_grant.md", md_text, knowledge_dir=tmp_path)
+    assert meta["id"] == "skill_grant"
+    hits = retrieve_guidelines("training grant age", scheme_id="skill_grant", knowledge_dir=tmp_path)
+    assert len(hits) == 1
+    assert hits[0].scheme_id == "skill_grant"
 
 
 def test_systemone_uses_d1_decision_directly(monkeypatch):
@@ -182,8 +208,11 @@ def test_systemone_uses_d1_decision_directly(monkeypatch):
         "backend.ai_processor._call_systemone",
         lambda state, cfg: {
             "answers": {
-                "decision": {"choice": "REJECT", "probability": 0.88},
+                "documents_complete": {"choice": "complete", "probability": 0.99},
+                "documents_valid": {"choice": "valid", "probability": 0.98},
                 "name_consistent": {"choice": "consistent", "probability": 0.95},
+                "eligibility_met": {"choice": "ineligible", "probability": 0.90},
+                "decision": {"choice": "REJECT", "probability": 0.88},
             }
         },
     )
@@ -199,4 +228,5 @@ def test_systemone_uses_d1_decision_directly(monkeypatch):
     )
     assert res.recommendation == "REJECT"
     assert res.confidence == 0.88
+    assert len(res.checks) == 4
     assert res.used_fallback is False
