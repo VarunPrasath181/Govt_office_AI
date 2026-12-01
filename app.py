@@ -217,6 +217,12 @@ with tab_citizen:
                 st.session_state.dl_docs = []
                 st.session_state.dl_challenge = None
                 st.session_state.dl_source_label = "Manual"
+                st.session_state.form_name = ""
+                st.session_state.form_age = 20
+                st.session_state.form_income = 0
+                st.session_state.form_marks = 70
+                st.session_state.form_docs = []
+                st.session_state.form_raw_notes = ""
                 st.rerun()
     else:
         with st.container(border=True):
@@ -516,4 +522,7 @@ with tab_track:
             )
 
 st.markdown("---")
-st.caption("Govt Office AI Prototype · Scholarship Checking Scheme · OCR + RAG + Ollama Ready")
+st.caption(
+    f"Govt Office AI Prototype · Scholarship Checking Scheme · "
+    f"OCR + RAG + {st.session_state.llm_provider} ({st.session_state.llm_model}) Ready"
+)

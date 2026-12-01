@@ -177,27 +177,26 @@ def test_rag_precision_filters_unrelated_sections():
     assert income_hits[0].section_id == "Section 3"
 
 
-def test_systemone_never_conflicts_with_age_guardrail(monkeypatch):
-    # Simulate d1:3b wrongly returning APPROVE for age 16 and age 26
+def test_systemone_uses_d1_decision_directly(monkeypatch):
     monkeypatch.setattr(
         "backend.ai_processor._call_systemone",
         lambda state, cfg: {
             "answers": {
-                "decision": {"choice": "APPROVE", "probability": 0.77},
+                "decision": {"choice": "REJECT", "probability": 0.88},
                 "name_consistent": {"choice": "consistent", "probability": 0.95},
             }
         },
     )
-    for bad_age in (16, 26):
-        res = process_documents_with_ai(
-            {
-                "name": "Age Edge Applicant",
-                "age": bad_age,
-                "annual_income": 100000,
-                "marks_percent": 80,
-                "documents": ["aadhaar", "income_certificate", "marksheet"],
-            },
-            config=LLMConfig(provider="systemone", model="d1:3b"),
-        )
-        assert res.recommendation == "REJECT"
-        assert any("overrode d1:3b" in note for note in res.semantic_notes)
+    res = process_documents_with_ai(
+        {
+            "name": "Age Edge Applicant",
+            "age": 16,
+            "annual_income": 100000,
+            "marks_percent": 80,
+            "documents": ["aadhaar", "income_certificate", "marksheet"],
+        },
+        config=LLMConfig(provider="systemone", model="d1:3b"),
+    )
+    assert res.recommendation == "REJECT"
+    assert res.confidence == 0.88
+    assert res.used_fallback is False

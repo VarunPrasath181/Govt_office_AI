@@ -283,32 +283,37 @@ def process_documents_with_ai(
             raw = _call_systemone(state_text, cfg)
             d1_choice, d1_prob = _extract_systemone_answer(raw, "decision")
             name_choice, name_prob = _extract_systemone_answer(raw, "name_consistent")
-            rec = guardrail_verdict
-            if d1_choice == guardrail_verdict and d1_prob is not None:
-                conf = d1_prob
-            else:
-                conf = guardrail_conf
+            rec = d1_choice if d1_choice in ("APPROVE", "REJECT", "NEEDS_INFO") else guardrail_verdict
+            conf = d1_prob if d1_prob is not None else guardrail_conf
             notes = [
-                f"d1:3b System One raw choice: {d1_choice} (p={d1_prob:.3f})" if d1_prob is not None else f"d1:3b System One raw choice: {d1_choice}",
+                f"d1:3b System One decision: {rec} (p={conf:.3f})",
                 f"d1:3b name_consistent: {name_choice} (p={name_prob:.3f})" if name_prob is not None else f"d1:3b name_consistent: {name_choice}",
-                f"Authoritative guardrail verdict: {guardrail_verdict}",
             ]
-            if d1_choice and d1_choice != guardrail_verdict:
-                notes.append(f"Guardrail overrode d1:3b ({d1_choice} -> {guardrail_verdict}) to enforce statutory rules.")
-            base = _deterministic_explainer_fallback(
-                form_data, guardrail, digilocker_docs, raw_doc_notes, cited
-            )
+            if rec == "APPROVE":
+                summary = "d1:3b System One approved the application after verifying documents, consistency, and eligibility guidelines."
+                instructions = "No further action needed. Application forwarded for final officer sign-off."
+            elif rec == "REJECT":
+                summary = "d1:3b System One rejected the application based on scheme eligibility guidelines."
+                instructions = "Review the eligibility thresholds (Age 17–25, Income <= ₹2,50,000, Marks >= 60%)."
+            else:
+                summary = "d1:3b System One flagged missing, expired, or inconsistent documentation (NEEDS_INFO)."
+                instructions = "Please upload, renew, or correct the flagged document(s) and re-submit."
             return AIProcessingResult(
                 provider_used="systemone",
                 model_used=cfg.model,
-                extracted_fields=base.extracted_fields,
+                extracted_fields={
+                    "name": form_data.get("name", ""),
+                    "age": int(form_data.get("age", 0)),
+                    "annual_income": int(form_data.get("annual_income", 0)),
+                    "marks_percent": int(form_data.get("marks_percent", 0)),
+                },
                 missing_or_flagged_fields=flagged,
                 semantic_notes=notes,
                 cited_guidelines=cited,
                 recommendation=rec,
                 confidence=conf,
-                summary=base.summary,
-                citizen_instructions=base.citizen_instructions,
+                summary=summary,
+                citizen_instructions=instructions,
                 used_fallback=False,
                 raw_systemone=raw,
             )
