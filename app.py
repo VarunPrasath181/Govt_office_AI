@@ -32,19 +32,47 @@ from backend.store import (
 
 STORE_PATH = Path(".applications.jsonl")
 
-st.set_page_config(page_title="Govt Office AI — Multi-Scheme Portal", page_icon="🏛️", layout="centered")
+st.set_page_config(page_title="Govt Office AI — Multi-Scheme Portal", page_icon=None, layout="centered")
 
 st.markdown("""
 <style>
-.banner {background:#1F3A93; color:white; padding:18px 24px; border-radius:8px;
-         border-bottom:4px solid #F4A300; margin-bottom:20px;}
-.banner h2 {margin:0; color:white;}
-.banner p {margin:4px 0 0; opacity:.85; font-size:14px;}
-.dl-card {background:#EEF4FF; border:1px solid #C5D7FA; border-radius:8px;
-          padding:12px 16px; margin-bottom:16px;}
+.stApp {background-color: #F4F6FA;}
+.block-container {padding-top: 2rem; padding-bottom: 3rem; max-width: 820px;}
+.banner {
+  background: linear-gradient(135deg, #162D59 0%, #23498E 100%);
+  color: #FFFFFF;
+  padding: 22px 28px;
+  border-radius: 10px;
+  border-bottom: 4px solid #D97706;
+  box-shadow: 0 4px 14px rgba(22, 45, 89, 0.14);
+  margin-bottom: 24px;
+}
+.banner h2 {margin: 0; color: #FFFFFF; font-size: 1.55rem; font-weight: 700; letter-spacing: -0.01em;}
+.banner p {margin: 6px 0 0; opacity: 0.9; font-size: 0.92rem; color: #E2E8F0;}
+.dl-card {
+  background: #EFF6FF;
+  border: 1px solid #BFDBFE;
+  border-left: 4px solid #1D4ED8;
+  border-radius: 8px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  color: #1E3A8A;
+  font-size: 0.95rem;
+}
+div[data-testid="stMetric"] {
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  border-radius: 8px;
+  padding: 12px 16px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+div[data-testid="stTabs"] button[role="tab"] {
+  font-weight: 600;
+  padding: 10px 16px;
+}
 </style>
 <div class="banner">
-  <h2>🏛️ Govt Office AI — Multi-Scheme Verification Portal</h2>
+  <h2>Govt Office AI — Multi-Scheme Verification Portal</h2>
   <p>B2G Officer Queue &amp; Citizen Pre-Check · ChromaDB RAG · System One (d1:3b)</p>
 </div>
 """, unsafe_allow_html=True)
@@ -78,7 +106,7 @@ _init_state()
 
 # Sidebar: BYOK / System One Configuration
 with st.sidebar:
-    st.header("🤖 AI & RAG Settings (BYOK)")
+    st.header("AI & RAG Settings (BYOK)")
     st.session_state.llm_provider = st.selectbox(
         "AI / System One Provider",
         ["systemone", "ollama", "gemini", "openai_compatible", "mock"],
@@ -102,16 +130,16 @@ with st.sidebar:
     st.caption("RAG Vector Store: `ChromaDB` (auto-indexed from `knowledge/*.md`)")
 
 tab_citizen, tab_officer, tab_track = st.tabs([
-    "📝 1–4. Citizen Portal",
-    "🏛️ 5–6. Officer Dashboard",
-    "🔍 7. Track & Receipt",
+    "1–4. Citizen Portal",
+    "5–6. Officer Dashboard",
+    "7. Track & Receipt",
 ])
 
 # ==============================================================================
 # TAB 1: CITIZEN PORTAL
 # ==============================================================================
 with tab_citizen:
-    st.subheader("Step 1–2: Select Scheme or Upload New Scheme (.md)")
+    st.subheader("Step 1–2: Select Government Scheme")
     schemes = list_available_schemes()
     scheme_names = {v["name"]: k for k, v in schemes.items()}
     chosen_scheme_name = st.selectbox("Available Government Schemes", list(scheme_names.keys()))
@@ -125,7 +153,7 @@ with tab_citizen:
             + ", ".join(DOC_LABELS.get(d, d) for d in scheme["required_docs"])
         )
 
-    with st.expander("💬 Ask AI About Official Scheme Guidelines (ChromaDB RAG)"):
+    with st.expander("Ask AI About Official Scheme Guidelines (ChromaDB RAG)"):
         rag_q = st.text_input(
             "Ask a question about eligibility, documents, or exceptions",
             placeholder="e.g. What is the maximum annual income?",
@@ -209,7 +237,7 @@ with tab_citizen:
                             st.rerun()
         else:
             st.markdown(
-                f"<div class='dl-card'>✅ <b>DigiLocker Connected</b> — Autofilled from "
+                f"<div class='dl-card'><b>DigiLocker Connected</b> — Autofilled from "
                 f"<b>{len(st.session_state.dl_docs)}</b> verified e-document(s).</div>",
                 unsafe_allow_html=True,
             )
@@ -363,11 +391,11 @@ with tab_citizen:
             st.write(ai_result.summary)
             if ai_result.checks:
                 for chk in ai_result.checks:
-                    badge = "✅" if chk["passed"] else "❌"
+                    badge = "[PASS]" if chk["passed"] else "[FAIL]"
                     st.write(f"{badge} **{chk['name']}** — {chk['detail']}")
 
         if ai_result.cited_guidelines:
-            with st.expander("📚 Official Guideline References (ChromaDB RAG)", expanded=True):
+            with st.expander("Official Guideline References (ChromaDB RAG)", expanded=True):
                 for cite in ai_result.cited_guidelines:
                     st.markdown(f"**{cite['section_id']} — {cite['title']}**")
                     st.caption(cite["text"])
@@ -381,7 +409,7 @@ with tab_officer:
 
     if not st.session_state.officer_authenticated:
         with st.container(border=True):
-            st.warning("🔒 Officer authentication required to view citizen applications or manage schemes.")
+            st.warning("Officer authentication required to view citizen applications or manage schemes.")
             off_id_in = st.text_input("Officer ID", placeholder="e.g. officer", key="login_off_id")
             off_pass_in = st.text_input("Passcode", type="password", placeholder="Demo passcode: govt2026", key="login_off_pass")
             if st.button("Sign In as Officer", type="primary"):
@@ -393,13 +421,13 @@ with tab_officer:
                     st.error("Invalid Officer ID or passcode.")
     else:
         col_hdr, col_out = st.columns([4, 1])
-        col_hdr.success(f"🔓 Signed in as **{st.session_state.officer_id}**")
-        if col_out.button("🔒 Logout"):
+        col_hdr.success(f"Signed in as **{st.session_state.officer_id}**")
+        if col_out.button("Logout"):
             st.session_state.officer_authenticated = False
             st.session_state.officer_id = ""
             st.rerun()
 
-        with st.expander("➕ Upload New Scheme Guidelines (.md) — Admin Only"):
+        with st.expander("Upload New Scheme Guidelines (.md) — Admin Only"):
             up_md = st.file_uploader("Upload a markdown (.md) scheme guideline file", type=["md"], key="scheme_md_up")
             if up_md is not None and st.button("Add Scheme to ChromaDB RAG"):
                 content = up_md.getvalue().decode("utf-8", errors="ignore")
@@ -446,7 +474,7 @@ with tab_officer:
                         )
                         st.write(ai.get("summary", ""))
                         for chk in ai.get("checks", []):
-                            badge = "✅" if chk.get("passed") else "❌"
+                            badge = "[PASS]" if chk.get("passed") else "[FAIL]"
                             st.write(f"{badge} {chk.get('name')}: {chk.get('detail')}")
 
                     if rec.ai_findings.get("cited_guidelines"):
@@ -467,13 +495,13 @@ with tab_officer:
                         key=f"off_rem_{rec.ref_no}",
                     )
                     b1, b2, b3 = st.columns(3)
-                    if b1.button("✅ Approve", key=f"app_{rec.ref_no}"):
+                    if b1.button("Approve", key=f"app_{rec.ref_no}"):
                         record_officer_decision(rec.ref_no, "APPROVED", remarks, officer_name, STORE_PATH)
                         st.rerun()
-                    if b2.button("❌ Reject", key=f"rej_{rec.ref_no}"):
+                    if b2.button("Reject", key=f"rej_{rec.ref_no}"):
                         record_officer_decision(rec.ref_no, "REJECTED", remarks, officer_name, STORE_PATH)
                         st.rerun()
-                    if b3.button("⚠️ Request Info", key=f"inf_{rec.ref_no}"):
+                    if b3.button("Request Info", key=f"inf_{rec.ref_no}"):
                         record_officer_decision(rec.ref_no, "NEEDS_INFO", remarks, officer_name, STORE_PATH)
                         st.rerun()
 
@@ -492,10 +520,10 @@ with tab_track:
             st.warning("No application found with that Reference Number.")
         else:
             status_map = {
-                "PENDING_OFFICER_REVIEW": ("#2E86C1", "PENDING OFFICER REVIEW", "⏳"),
-                "APPROVED": ("#1E8449", "APPROVED", "✅"),
-                "REJECTED": ("#C0392B", "REJECTED", "❌"),
-                "NEEDS_INFO": ("#D68910", "NEEDS ADDITIONAL INFORMATION", "⚠️"),
+                "PENDING_OFFICER_REVIEW": ("#2E86C1", "PENDING OFFICER REVIEW", "PENDING"),
+                "APPROVED": ("#1E8449", "APPROVED", "APPROVED"),
+                "REJECTED": ("#C0392B", "REJECTED", "REJECTED"),
+                "NEEDS_INFO": ("#D68910", "NEEDS ADDITIONAL INFORMATION", "ACTION REQUIRED"),
             }
             colour, label, icon = status_map.get(rec.citizen_status, ("#555", rec.citizen_status, "ℹ️"))
             applicant_safe = html.escape(rec.applicant_name)
@@ -505,7 +533,7 @@ with tab_track:
               <div style="font-size:13px; color:#666;">
                 Reference No: {rec.ref_no} &nbsp;|&nbsp; Scheme: {html.escape(rec.scheme_name)} &nbsp;|&nbsp; {rec.submitted_at}
               </div>
-              <div style="font-size:22px; font-weight:700; color:{colour}; margin-top:6px;">{icon} {label}</div>
+              <div style="font-size:22px; font-weight:700; color:{colour}; margin-top:6px;">{label}</div>
               <div style="font-size:15px; color:#1A1A2E; margin-top:4px;">Applicant: {applicant_safe}</div>
             </div>
             """, unsafe_allow_html=True)
@@ -529,7 +557,7 @@ with tab_track:
                 source=rec.source,
             )
             st.download_button(
-                "📄 Download Status Receipt",
+                "Download Status Receipt",
                 data=receipt_txt,
                 file_name=f"{rec.ref_no}_status_receipt.txt",
                 mime="text/plain",
