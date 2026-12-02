@@ -101,12 +101,6 @@ div[data-testid="stTabs"] button[role="tab"] {
   <h2>Govt Office AI — Multi-Scheme Verification Portal</h2>
   <p>B2G Officer Queue &amp; Citizen Pre-Check · ChromaDB RAG · System One (d1:3b)</p>
 </div>
-<div class="step-bar">
-  <div class="step-pill">1. Select Scheme</div>
-  <div class="step-pill">2. Verify Documents</div>
-  <div class="step-pill">3. AI Assessment</div>
-  <div class="step-pill">4. Officer / Track</div>
-</div>
 """, unsafe_allow_html=True)
 
 
