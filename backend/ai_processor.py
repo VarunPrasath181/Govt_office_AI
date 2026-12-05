@@ -15,12 +15,41 @@ from backend.config import LLMConfig
 from backend.digilocker import DigiLockerDocument
 from backend.rag import retrieve_guidelines
 from backend.rules import Decision, check_application
+from backend.engine import evaluate as evaluate_catalogue_scheme
+from backend.schemes import SCHEMES
 
 _STATUS_TO_REC = {
     "APPROVED": "APPROVE",
     "REJECTED": "REJECT",
     "NEEDS_INFO": "NEEDS_INFO",
 }
+
+
+def _apply_deterministic_guardrail(
+    form_data: dict,
+    digilocker_docs: list[DigiLockerDocument] | None,
+    scheme_id: str,
+    ai_recommendation: str,
+) -> str:
+    """Prevent AI output from overriding a failing deterministic document or eligibility rule."""
+    if scheme_id == "scholarship" or scheme_id not in SCHEMES:
+        decision = check_application(form_data, digilocker_docs=digilocker_docs)
+    else:
+        catalogue_data = dict(form_data)
+        catalogue_data.setdefault("age", form_data.get("age", 0))
+        catalogue_data["income"] = form_data.get("income", form_data.get("annual_income", 0))
+        catalogue_data["marks"] = form_data.get("marks", form_data.get("marks_percent", 0))
+        decision = evaluate_catalogue_scheme(
+            SCHEMES[scheme_id],
+            catalogue_data,
+            form_data.get("documents", []),
+        )
+    deterministic = _STATUS_TO_REC.get(decision.status, "NEEDS_INFO")
+    if deterministic == "NEEDS_INFO":
+        return "NEEDS_INFO"
+    if deterministic == "REJECT":
+        return "REJECT"
+    return ai_recommendation
 
 
 @dataclass
@@ -45,11 +74,11 @@ class AIProcessingResult:
 
 def _build_rag_query(form_data: dict, digilocker_docs: list[DigiLockerDocument] | None) -> str:
     parts = [
-        f"age {form_data.get('age', '')}",
-        f"income {form_data.get('annual_income', '')}",
-        f"marks {form_data.get('marks_percent', '')}",
-        " ".join(form_data.get("documents", [])),
+        f"{key} {value}"
+        for key, value in form_data.items()
+        if key not in {"name", "documents"}
     ]
+    parts.append(" ".join(form_data.get("documents", [])))
     if digilocker_docs:
         parts.append("expiry signature name consistency mandatory documents")
     return " ".join(parts)
@@ -80,8 +109,9 @@ def _build_systemone_state(
         "applicant_form": form_data,
         "digilocker_documents": docs_summary,
         "additional_document_text": raw_doc_notes.strip(),
-        "official_guidelines": [
-            f"{s['section_id']} ({s['title']}): {s['text']}" for s in retrieved_sections
+        "retrieved_guidelines": [
+            f"{s['section_id']} ({s['title']}) [{s.get('source_status', 'unverified')}]: {s['text']}"
+            for s in retrieved_sections
         ],
     }
     return json.dumps(state_obj, indent=2)
@@ -120,7 +150,7 @@ def _call_systemone(state_text: str, config: LLMConfig) -> dict:
             },
             "eligibility_met": {
                 "type": "choice",
-                "instructions": "Does the applicant satisfy the scheme's age, income, and academic/merit criteria?",
+                "instructions": "Does the applicant satisfy all eligibility criteria for the selected scheme, including numeric, categorical, residency, and consent conditions stated in the retrieved guidelines?",
                 "criteria": {
                     "eligible": "Applicant meets all numeric/statutory criteria in the guidelines",
                     "ineligible": "Applicant fails one or more criteria (e.g. age, income ceiling, or marks)",
@@ -128,7 +158,7 @@ def _call_systemone(state_text: str, config: LLMConfig) -> dict:
             },
             "decision": {
                 "type": "choice",
-                "instructions": "Select the overall application decision based on the official guidelines.",
+                "instructions": "Select the preliminary application assessment based on the retrieved guidelines, treating demonstration or unverified sources as non-official.",
                 "criteria": {
                     "APPROVE": "documents_complete=complete, documents_valid=valid, name_consistent=consistent, and eligibility_met=eligible",
                     "REJECT": "Documents are complete and valid, but eligibility_met=ineligible",
@@ -166,13 +196,13 @@ def _build_explainer_prompt(
     raw_doc_notes: str,
 ) -> str:
     payload = {
-        "retrieved_official_guidelines": retrieved_sections,
+        "retrieved_guidelines": retrieved_sections,
         "applicant_form": form_data,
         "additional_document_text": raw_doc_notes.strip(),
     }
     return (
         "You are a government scheme verification assistant. "
-        "Evaluate the application against the retrieved official guideline sections, cite Section IDs, "
+        "Evaluate the application against the retrieved guideline sections, respect each source's status, cite Section IDs, "
         "and return ONLY valid JSON with these keys:\n"
         '{\n'
         '  "recommendation": "APPROVE" | "REJECT" | "NEEDS_INFO",\n'
@@ -220,12 +250,44 @@ def _deterministic_fallback(
     raw_doc_notes: str,
     cited_guidelines: list[dict],
     reason: str = "",
+    scheme_id: str = "scholarship",
 ) -> AIProcessingResult:
-    decision: Decision = check_application(form_data, digilocker_docs=digilocker_docs)
+    if scheme_id == "scholarship" or scheme_id not in SCHEMES:
+        decision: Decision = check_application(form_data, digilocker_docs=digilocker_docs)
+        checks = [asdict(c) for c in decision.checks]
+        calibrated_confidence = float(decision.score_summary.get("calibrated_confidence", 0.85))
+    else:
+        catalogue_scheme = SCHEMES[scheme_id]
+        catalogue_data = dict(form_data)
+        catalogue_data.setdefault("age", form_data.get("age", 0))
+        catalogue_data["income"] = form_data.get("income", form_data.get("annual_income", 0))
+        catalogue_data["marks"] = form_data.get("marks", form_data.get("marks_percent", 0))
+        catalogue_decision = evaluate_catalogue_scheme(
+            catalogue_scheme,
+            catalogue_data,
+            form_data.get("documents", []),
+        )
+        decision = Decision(
+            status=catalogue_decision.status,
+            reasons=catalogue_decision.reasons,
+        )
+        checks = [
+            {
+                "name": msg,
+                "passed": bool(passed),
+                "detail": msg if passed else msg,
+                "category": "eligibility",
+            }
+            for msg, passed in catalogue_decision.checks
+        ]
+        calibrated_confidence = 0.85 if catalogue_decision.status != "NEEDS_INFO" else 0.80
     verdict = _STATUS_TO_REC.get(decision.status, "NEEDS_INFO")
-    confidence = float(decision.score_summary.get("calibrated_confidence", 0.85))
-    flagged = [c.detail for c in decision.checks if not c.passed]
-    checks = [asdict(c) for c in decision.checks]
+    confidence = calibrated_confidence
+    flagged = [
+        c["detail"] if isinstance(c, dict) else c.detail
+        for c in checks
+        if not (c["passed"] if isinstance(c, dict) else c.passed)
+    ]
 
     notes = [f"Offline fallback evaluated {len(checks)} check(s)."]
     if reason:
@@ -279,13 +341,24 @@ def process_documents_with_ai(
         config=cfg,
     )
     cited = [
-        {"section_id": c.section_id, "title": c.title, "text": c.text}
+        {
+            "section_id": c.section_id,
+            "title": c.title,
+            "text": c.text,
+            "source": c.source,
+            "source_status": c.source_status,
+        }
         for c in retrieved_chunks
     ]
 
     if cfg.provider == "mock":
         return _deterministic_fallback(
-            form_data, digilocker_docs, raw_doc_notes, cited, reason="mock mode"
+            form_data,
+            digilocker_docs,
+            raw_doc_notes,
+            cited,
+            reason="mock mode",
+            scheme_id=scheme_id,
         )
 
     try:
@@ -302,6 +375,12 @@ def process_documents_with_ai(
             d1_choice, d1_prob = _extract_systemone_answer(raw, "decision")
 
             rec = d1_choice if d1_choice in ("APPROVE", "REJECT", "NEEDS_INFO") else "NEEDS_INFO"
+            rec = _apply_deterministic_guardrail(
+                form_data,
+                digilocker_docs,
+                scheme_id,
+                rec,
+            )
             conf = d1_prob if d1_prob is not None else 0.85
 
             checks = [
@@ -373,6 +452,12 @@ def process_documents_with_ai(
         rec = str(parsed.get("recommendation", "NEEDS_INFO")).upper()
         if rec not in ("APPROVE", "REJECT", "NEEDS_INFO"):
             rec = "NEEDS_INFO"
+        rec = _apply_deterministic_guardrail(
+            form_data,
+            digilocker_docs,
+            scheme_id,
+            rec,
+        )
 
         return AIProcessingResult(
             provider_used=cfg.provider,
@@ -402,4 +487,5 @@ def process_documents_with_ai(
             raw_doc_notes,
             cited,
             reason=type(exc).__name__,
+            scheme_id=scheme_id,
         )

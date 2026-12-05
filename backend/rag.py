@@ -22,6 +22,7 @@ class GuidelineChunk:
     text: str
     scheme_id: str = "scholarship"
     source: str = "scholarship_guidelines.md"
+    source_status: str = "Unverified — source status not specified"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -36,7 +37,8 @@ def _parse_scheme_metadata(content: str, filename: str) -> dict:
     scheme_id = _field("Scheme ID", stem).lower().replace(" ", "_")
     scheme_name = _field("Scheme Name", stem.replace("_", " ").title())
     department = _field("Issuing Authority", "Government Department")
-    summary = _field("Summary", "Official government welfare scheme.")
+    summary = _field("Summary", "Scheme guideline; source details not provided.")
+    source_status = _field("Source Status", "Unverified — source not independently verified")
     req_raw = _field("Required Documents", "aadhaar, income_certificate")
     required_docs = [d.strip().lower() for d in req_raw.split(",") if d.strip()]
     return {
@@ -46,6 +48,7 @@ def _parse_scheme_metadata(content: str, filename: str) -> dict:
         "description": summary,
         "required_docs": required_docs,
         "filename": filename,
+        "source_status": source_status,
     }
 
 
@@ -55,9 +58,9 @@ def list_available_schemes(knowledge_dir: Path | None = None) -> dict[str, dict]
     schemes: dict[str, dict] = {}
     if not target_dir.exists():
         return schemes
-    for md_file in sorted(target_dir.glob("*.md")):
+    for md_file in sorted(target_dir.rglob("*.md")):
         content = md_file.read_text(encoding="utf-8")
-        meta = _parse_scheme_metadata(content, md_file.name)
+        meta = _parse_scheme_metadata(content, md_file.relative_to(target_dir).as_posix())
         schemes[meta["id"]] = meta
     return schemes
 
@@ -71,9 +74,10 @@ def load_guideline_chunks(
     if not target_dir.exists():
         return []
     chunks: list[GuidelineChunk] = []
-    for md_file in sorted(target_dir.glob("*.md")):
+    for md_file in sorted(target_dir.rglob("*.md")):
         content = md_file.read_text(encoding="utf-8")
-        meta = _parse_scheme_metadata(content, md_file.name)
+        source = md_file.relative_to(target_dir).as_posix()
+        meta = _parse_scheme_metadata(content, source)
         if scheme_id and meta["id"] != scheme_id:
             continue
         sections = re.split(r"(?=^##\s+)", content, flags=re.MULTILINE)
@@ -89,13 +93,17 @@ def load_guideline_chunks(
                 sec_id, title = match.group(1), match.group(2).strip()
             else:
                 sec_id, title = heading, heading
+            source_status = meta["source_status"]
+            if not source_status.lower().startswith("official and verified"):
+                body = f"Source status: {source_status}\n\n{body}"
             chunks.append(
                 GuidelineChunk(
                     section_id=sec_id,
                     title=title,
                     text=body,
                     scheme_id=meta["id"],
-                    source=md_file.name,
+                    source=source,
+                    source_status=source_status,
                 )
             )
     return chunks
@@ -139,9 +147,10 @@ def _get_chroma_collection(
     knowledge_dir: Path | None = None,
     persist_dir: Path | None = None,
     config: LLMConfig | None = None,
+    scheme_id: str | None = None,
 ):
-    """Build or refresh a ChromaDB collection from all markdown files in knowledge/."""
-    chunks = load_guideline_chunks(knowledge_dir=knowledge_dir)
+    """Build a ChromaDB collection from the selected scheme's guideline chunks."""
+    chunks = load_guideline_chunks(scheme_id=scheme_id, knowledge_dir=knowledge_dir)
     if persist_dir is not None:
         client = chromadb.PersistentClient(path=str(persist_dir))
     else:
@@ -163,6 +172,7 @@ def _get_chroma_collection(
                 "section_id": c.section_id,
                 "title": c.title,
                 "source": c.source,
+                "source_status": c.source_status,
             }
             for c in chunks
         ]
@@ -192,7 +202,11 @@ def retrieve_guidelines(
     config: LLMConfig | None = None,
 ) -> list[GuidelineChunk]:
     """Retrieve top-k relevant guideline sections from ChromaDB."""
-    collection, chunks, expected_dim = _get_chroma_collection(knowledge_dir=knowledge_dir, config=config)
+    collection, chunks, expected_dim = _get_chroma_collection(
+        knowledge_dir=knowledge_dir,
+        config=config,
+        scheme_id=scheme_id,
+    )
     if not chunks:
         return []
 
@@ -218,6 +232,7 @@ def retrieve_guidelines(
                 text=body,
                 scheme_id=meta["scheme_id"],
                 source=meta["source"],
+                source_status=meta.get("source_status", "Unverified — source status not specified"),
             )
         )
     return out
@@ -234,12 +249,18 @@ def answer_guideline_question(
         question, scheme_id=scheme_id, top_k=3, knowledge_dir=knowledge_dir, config=config
     )
     citations = [
-        {"section_id": c.section_id, "title": c.title, "text": c.text}
+        {
+            "section_id": c.section_id,
+            "title": c.title,
+            "text": c.text,
+            "source": c.source,
+            "source_status": c.source_status,
+        }
         for c in retrieved
     ]
     if not retrieved:
         return {
-            "answer": "Official scheme guidelines could not be loaded.",
+            "answer": "Scheme guidance could not be loaded.",
             "citations": [],
             "used_fallback": True,
         }
@@ -254,7 +275,7 @@ def answer_guideline_question(
                 "questions": {
                     "best_section": {
                         "type": "choice",
-                        "instructions": "Select the official guideline section that directly answers the citizen's question.",
+                        "instructions": "Select the retrieved guideline section that directly answers the citizen's question; do not treat demonstration or unverified text as official policy.",
                         "criteria": criteria,
                     }
                 },
@@ -284,9 +305,10 @@ def answer_guideline_question(
         try:
             context = "\n\n".join(f"[{c.section_id}: {c.title}]\n{c.text}" for c in retrieved)
             prompt = (
-                "You are a helpful government scheme assistant. Answer the citizen's question "
-                "ONLY using the official guideline sections below, and cite the section numbers "
-                "(e.g., Section 3.1) in your answer. Keep it concise (2-4 sentences).\n\n"
+                "You are a helpful government service assistant. Answer using only the retrieved "
+                "guideline sections below. Clearly state if a source is marked demonstration-only "
+                "or unverified; do not present it as official policy. Cite the section numbers "
+                "(e.g., Section 3.1). Keep it concise (2-4 sentences).\n\n"
                 f"Guidelines:\n{context}\n\nQuestion: {question}"
             )
             body = json.dumps({

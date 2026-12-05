@@ -14,9 +14,11 @@ from backend.digilocker import (
 from backend.rag import (
     answer_guideline_question,
     list_available_schemes,
+    load_guideline_chunks,
     retrieve_guidelines,
     save_uploaded_scheme_md,
 )
+from backend.engine import evaluate as evaluate_catalogue_scheme
 from backend.rules import SCHEMES, check_application
 from backend.store import (
     ApplicationRecord,
@@ -24,7 +26,10 @@ from backend.store import (
     load_applications,
     record_officer_decision,
     save_application,
+    resubmit_application,
 )
+from backend.schemes import SCHEMES as CATALOGUE_SCHEMES, search_schemes
+from views.citizen_portal import _apply_pending_prefill, _queue_prefill
 
 
 def test_single_scholarship_scheme_configured():
@@ -203,6 +208,27 @@ def test_dynamic_md_scheme_upload(tmp_path: Path):
     assert hits[0].scheme_id == "skill_grant"
 
 
+def test_catalogue_discovery_and_generic_eligibility():
+    matches = search_schemes("college scholarship")
+    assert matches
+    assert any(scheme_id in ("merit-scholarship", "central-sector-scholarship", "pudhumai-penn")
+               for scheme_id, _scheme, _score in matches)
+
+    result = process_documents_with_ai(
+        {
+            "name": "Test Student",
+            "age": 22,
+            "annual_income": 100000,
+            "marks_percent": 85,
+            "documents": ["aadhaar", "income_certificate", "marksheet"],
+        },
+        config=LLMConfig(provider="mock"),
+        scheme_id="merit-scholarship",
+    )
+    assert result.recommendation == "APPROVE"
+    assert result.used_fallback is True
+
+
 def test_systemone_uses_d1_decision_directly(monkeypatch):
     monkeypatch.setattr(
         "backend.ai_processor._call_systemone",
@@ -230,3 +256,121 @@ def test_systemone_uses_d1_decision_directly(monkeypatch):
     assert res.confidence == 0.88
     assert len(res.checks) == 4
     assert res.used_fallback is False
+
+
+def test_officer_history_and_citizen_resubmission(tmp_path: Path):
+    store = tmp_path / "apps.jsonl"
+    form = {
+        "name": "Test Citizen",
+        "age": 22,
+        "annual_income": 100000,
+        "marks_percent": 85,
+        "documents": ["aadhaar"],
+    }
+    rec = ApplicationRecord(
+        ref_no="TEST-2026-10001",
+        submitted_at="5 Dec 2026, 01:00 PM",
+        scheme_id="merit-scholarship",
+        scheme_name="Merit Scholarship",
+        applicant_name="Test Citizen",
+        source="OCR / Manual",
+        form_data=form,
+        digilocker_docs_summary=[],
+        ai_findings={},
+        engine_decision={"status": "NEEDS_INFO", "reasons": ["Missing documents"], "checks": []},
+    )
+    save_application(rec, store)
+
+    assert record_officer_decision(
+        rec.ref_no,
+        "NEEDS_INFO",
+        "Upload the income certificate.",
+        "Officer Example",
+        store,
+    )
+    before = get_application(rec.ref_no, store)
+    assert before is not None
+    assert before.citizen_status == "NEEDS_INFO"
+    assert before.decision_history[-1]["status"] == "NEEDS_INFO"
+
+    assert resubmit_application(
+        rec.ref_no,
+        store,
+        "I uploaded the missing income certificate.",
+        [{"document_key": "income_certificate", "original_filename": "income.pdf"}],
+    )
+    after = get_application(rec.ref_no, store)
+    assert after is not None
+    assert after.citizen_status == "PENDING_OFFICER_REVIEW"
+    assert after.timeline[-1]["event"] == "RESUBMITTED"
+    assert after.document_refs[-1]["document_key"] == "income_certificate"
+
+
+def test_form_prefill_is_applied_before_widget_creation():
+    state = {"name_merit-scholarship": "Earlier Name"}
+    _queue_prefill(
+        state,
+        "merit-scholarship",
+        {"name": "Aarav Sharma", "age": 20},
+    )
+
+    _apply_pending_prefill(state, "merit-scholarship")
+
+    assert state["name_merit-scholarship"] == "Aarav Sharma"
+    assert state["merit-scholarship_age"] == 20
+    assert "pending_prefill_merit-scholarship" not in state
+
+
+def test_new_demo_schemes_have_rules_and_retrievable_guidelines():
+    examples = {
+        "emergency-household-grant": {
+            "age": 35, "income": 200000, "tn_resident": "Yes",
+            "emergency_type": "Medical expense",
+        },
+        "microenterprise-equipment-support": {
+            "age": 35, "years_operation": 2, "equipment_cost": 120000,
+            "business_registered": "Yes",
+        },
+        "identity-record-correction-assistance": {
+            "age": 30, "correction_type": "Name",
+        },
+        "accessible-identity-support": {
+            "age": 35, "preferred_language": "Tamil",
+            "needs_accessibility_support": "Yes",
+        },
+        "home-business-permit-assistance": {
+            "age": 35, "employees": 2, "premises": "Residential",
+            "owner_consent": "Yes",
+        },
+        "temporary-event-permit": {
+            "age": 35, "event_days": 3, "venue_permission": "Yes",
+        },
+    }
+
+    discovered = list_available_schemes()
+    for scheme_id, form_data in examples.items():
+        scheme = CATALOGUE_SCHEMES[scheme_id]
+        assert scheme["source_status"].startswith("Demonstration only")
+        decision = evaluate_catalogue_scheme(scheme, form_data, scheme["docs"])
+        assert decision.status == "APPROVED"
+        ai_result = process_documents_with_ai(
+            {**form_data, "documents": scheme["docs"]},
+            config=LLMConfig(provider="mock"),
+            scheme_id=scheme_id,
+        )
+        assert ai_result.recommendation == "APPROVE"
+
+        chunks = load_guideline_chunks(scheme_id=scheme_id)
+        assert chunks
+        assert all(chunk.source_status.startswith("Demonstration-only") for chunk in chunks)
+        assert all("not an official" in chunk.text.lower() for chunk in chunks)
+        assert discovered[scheme_id]["source_status"].startswith("Demonstration-only")
+
+    new_guideline = answer_guideline_question(
+        "What is the demonstration income threshold?",
+        scheme_id="emergency-household-grant",
+        config=LLMConfig(provider="mock"),
+    )
+    assert "not an official" in new_guideline["answer"].lower()
+    assert new_guideline["citations"][0]["source"].startswith("schemes/")
+    assert new_guideline["citations"][0]["source_status"].startswith("Demonstration-only")

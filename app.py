@@ -11,6 +11,7 @@ from backend import extractor as ex
 from backend.ai_processor import process_documents_with_ai
 from backend.audit import generate_receipt_text
 from backend.config import DEFAULT_SYSTEMONE_MODEL, LLMConfig
+from backend.languages import SCHEDULED_LANGUAGES, capability_status
 from backend.digilocker import (
     DEMO_OTP,
     list_demo_citizens,
@@ -29,16 +30,18 @@ from backend.store import (
     load_applications,
     record_officer_decision,
     save_application,
+    save_application_document,
+    resubmit_application,
 )
 
 STORE_PATH = Path(".applications.jsonl")
 
-st.set_page_config(page_title="Govt Office AI — Multi-Scheme Portal", page_icon=None, layout="centered")
+st.set_page_config(page_title="Govt Office AI — Multi-Scheme Portal", page_icon=None, layout="wide")
 
 st.markdown("""
 <style>
 .stApp {background-color: #F4F6FA;}
-.block-container {padding-top: 2rem; padding-bottom: 3rem; max-width: 820px;}
+.block-container {padding-top: 2rem; padding-bottom: 3rem; max-width: 1180px;}
 .banner {
   background: linear-gradient(135deg, #162D59 0%, #23498E 100%);
   color: #FFFFFF;
@@ -123,6 +126,9 @@ def _init_state() -> None:
         "llm_provider": "systemone",
         "llm_model": DEFAULT_SYSTEMONE_MODEL,
         "llm_api_key": "",
+        "portal_language": "en",
+        "text_size": "Standard",
+        "high_contrast": False,
     }
     for key, val in defaults.items():
         if key not in st.session_state:
@@ -152,6 +158,27 @@ with st.sidebar:
         placeholder="your-api-key-here",
         help="Optional: plug in Typesafe Jev, Gemini, or OpenAI-compatible key.",
     )
+    st.header("Accessibility")
+    language_options = {"English": "en", **SCHEDULED_LANGUAGES}
+    language_label = st.selectbox(
+        "Interface language",
+        list(language_options.keys()),
+        index=list(language_options.values()).index(st.session_state.portal_language)
+        if st.session_state.portal_language in language_options.values() else 0,
+    )
+    st.session_state.portal_language = language_options[language_label]
+    st.session_state.text_size = st.selectbox(
+        "Text size",
+        ["Standard", "Large", "Extra large"],
+        index=["Standard", "Large", "Extra large"].index(st.session_state.text_size),
+    )
+    st.session_state.high_contrast = st.toggle(
+        "High contrast",
+        value=st.session_state.high_contrast,
+    )
+    feature_status = capability_status("text", st.session_state.portal_language)
+    if feature_status != "available":
+        st.caption("Text interface selected; translation provider is not configured.")
     ocr_name = ex.ocr_engine_name()
     st.caption(f"OCR Engine: `{ocr_name or 'pypdf text-only'}`")
     st.caption("RAG Vector Store: `ChromaDB` (auto-indexed from `knowledge/*.md`)")
@@ -204,6 +231,53 @@ with tab_track:
                 st.info(f"**Officer Instructions ({rec.decided_by or 'Officer'}):** {rec.officer_remarks}")
             else:
                 st.info(f"**AI Pre-Check Guidance:** {rec.ai_findings.get('citizen_instructions', '')}")
+
+            if rec.timeline:
+                st.markdown("**Application timeline**")
+                for event in rec.timeline:
+                    st.caption(f"{event.get('timestamp', '')} — **{event.get('event', '')}**: {event.get('details', '')}")
+
+            if rec.citizen_status == "NEEDS_INFO":
+                st.markdown("### Respond to officer request")
+                citizen_notes = st.text_area(
+                    "Explanation or correction",
+                    key=f"resubmit_notes_{rec.ref_no}",
+                    placeholder="Describe the information or document you are providing.",
+                )
+                resubmitted_uploads = st.file_uploader(
+                    "Upload requested documents",
+                    type=["pdf", "png", "jpg", "jpeg", "txt"],
+                    accept_multiple_files=True,
+                    key=f"resubmit_docs_{rec.ref_no}",
+                )
+                resubmit_confirmed = st.checkbox(
+                    "I confirm this response includes the requested information.",
+                    key=f"resubmit_confirm_{rec.ref_no}",
+                )
+                if st.button("Confirm and resubmit", key=f"resubmit_{rec.ref_no}"):
+                    if not resubmit_confirmed:
+                        st.error("Please confirm the resubmission.")
+                    else:
+                        refs = [
+                            save_application_document(
+                                STORE_PATH,
+                                rec.ref_no,
+                                "clarification",
+                                uploaded.name,
+                                uploaded.getvalue(),
+                            )
+                            for uploaded in (resubmitted_uploads or [])
+                        ]
+                        if resubmit_application(
+                            rec.ref_no,
+                            STORE_PATH,
+                            citizen_notes,
+                            refs,
+                        ):
+                            st.success("Response submitted. Your application is back in the officer review queue.")
+                            st.rerun()
+                        else:
+                            st.error("This application could not be resubmitted.")
 
             checks = [VerificationCheck(**c) for c in rec.engine_decision.get("checks", [])]
             stored_decision = Decision(

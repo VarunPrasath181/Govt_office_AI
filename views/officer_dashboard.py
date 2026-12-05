@@ -220,6 +220,21 @@ def show_officer_dashboard(store_path):
                     with col_left:
                         st.markdown("**Applicant & Documents**")
                         st.json(rec.form_data)
+                        if rec.document_refs:
+                            st.markdown("**Uploaded original documents**")
+                            for document in rec.document_refs:
+                                st.caption(
+                                    f"{document.get('document_key', 'document')} — "
+                                    f"{document.get('original_filename', 'unknown')} "
+                                    f"({document.get('size_bytes', 0)} bytes)"
+                                )
+                        if rec.timeline:
+                            st.markdown("**Workflow timeline**")
+                            for event in rec.timeline:
+                                st.caption(
+                                    f"{event.get('timestamp', '')} — "
+                                    f"{event.get('event', '')}: {event.get('details', '')}"
+                                )
                         if rec.digilocker_docs_summary:
                             st.markdown("**DigiLocker Verified Docs**")
                             for d in rec.digilocker_docs_summary:

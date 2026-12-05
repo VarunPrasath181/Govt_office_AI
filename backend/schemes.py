@@ -1,6 +1,8 @@
 """Every domain, scheme, document and eligibility rule lives here as plain data.
 To add a scheme, copy an entry from SCHEMES and edit it. No other file needs to change."""
 
+import re
+
 DOMAINS = {
     "education": {"icon": "🎓", "title": "Education & Scholarships",
                   "desc": "Scholarships, fee support and education grants for students.",
@@ -203,6 +205,45 @@ SCHEMES = {
             rule("defaulter", "==", "No", "Applicants with an existing loan default are not eligible"),
         ],
     },
+    "emergency-household-grant": {
+        "domain": "finance", "code": "EHG",
+        "title": "Emergency Household Assistance (Demonstration)",
+        "summary": "Demonstration-only support concept for households facing an urgent essential expense.",
+        "benefit": "Illustrative one-time assistance up to ₹20,000; not an actual government benefit",
+        "status": "Demonstration only — not an official scheme",
+        "source_status": "Demonstration only — no official scheme or funding source",
+        "guideline": "knowledge/schemes/emergency-household-grant/guideline.md",
+        "docs": ["aadhaar", "income_certificate", "bank_passbook", "self_declaration"],
+        "fields": [num("age", "Applicant age", 18, 110, 30),
+                   INCOME,
+                   pick("tn_resident", "Resident of Tamil Nadu?", ["Yes", "No"]),
+                   pick("emergency_type", "Reason for assistance", ["Medical expense", "Housing repair", "Disaster recovery", "Other"])],
+        "rules": [
+            rule("age", ">=", 18, "Applicant must be at least 18 years old"),
+            rule("income", "<=", 350000, "Annual family income must not exceed ₹3,50,000 (demonstration threshold)"),
+            rule("tn_resident", "==", "Yes", "Applicant must be a Tamil Nadu resident for this demonstration"),
+        ],
+    },
+    "microenterprise-equipment-support": {
+        "domain": "finance", "code": "MES",
+        "title": "Microenterprise Equipment Support (Demonstration)",
+        "summary": "Demonstration-only concept for small businesses seeking help to purchase essential equipment.",
+        "benefit": "Illustrative matching support up to ₹50,000; not an actual government benefit",
+        "status": "Demonstration only — not an official scheme",
+        "source_status": "Demonstration only — no official scheme or funding source",
+        "guideline": "knowledge/schemes/microenterprise-equipment-support/guideline.md",
+        "docs": ["aadhaar", "business_plan", "bank_statement", "premises_proof"],
+        "fields": [num("age", "Applicant age", 18, 100, 30),
+                   num("years_operation", "Years the business has operated", 0, 60, 1),
+                   num("equipment_cost", "Estimated equipment cost (₹)", 0, 10000000, 50000, 5000),
+                   pick("business_registered", "Is the business registered with the relevant authority?", ["Yes", "No"])],
+        "rules": [
+            rule("age", "between", [21, 60], "Applicant must be between 21 and 60 years old (demonstration threshold)"),
+            rule("years_operation", ">=", 1, "Business must have operated for at least one year"),
+            rule("equipment_cost", "between", [10000, 500000], "Equipment request must be between ₹10,000 and ₹5,00,000 (demonstration range)"),
+            rule("business_registered", "==", "Yes", "Business registration evidence is required for this demonstration"),
+        ],
+    },
     "domicile-certificate": {
         "domain": "citizen", "code": "DOM",
         "title": "Domicile Certificate",
@@ -257,6 +298,38 @@ SCHEMES = {
         "fields": [num("age", "Age", 5, 110, 20)],
         "rules": [rule("age", ">=", 18, "Applicant must be 18 or older")],
     },
+    "identity-record-correction-assistance": {
+        "domain": "identity", "code": "IRC",
+        "title": "Identity Record Correction Assistance (Demonstration)",
+        "summary": "Demonstration guidance to help adults prepare for an identity-record correction request.",
+        "benefit": "Application-preparation guidance only; this portal does not change or verify identity records",
+        "status": "Demonstration only — no identity-provider integration",
+        "source_status": "Demonstration only — not an official identity service",
+        "guideline": "knowledge/schemes/identity-record-correction-assistance/guideline.md",
+        "docs": ["address_proof"],
+        "fields": [num("age", "Applicant age", 18, 110, 25),
+                   pick("correction_type", "What do you need help correcting?", ["Name", "Date of birth", "Address", "Other"])],
+        "rules": [
+            rule("age", ">=", 18, "Applicant must be at least 18 years old to submit this demonstration request"),
+        ],
+    },
+    "accessible-identity-support": {
+        "domain": "identity", "code": "AIS",
+        "title": "Accessible Identity Service Support (Demonstration)",
+        "summary": "Demonstration assistance concept for adults who need help understanding identity-service steps.",
+        "benefit": "Plain-language preparation support only; no government identity service is connected",
+        "status": "Demonstration only — no identity-provider integration",
+        "source_status": "Demonstration only — not an official identity service",
+        "guideline": "knowledge/schemes/accessible-identity-support/guideline.md",
+        "docs": ["address_proof"],
+        "fields": [num("age", "Applicant age", 18, 110, 25),
+                   pick("preferred_language", "Preferred assistance language", ["English", "Hindi", "Tamil", "Other"]),
+                   pick("needs_accessibility_support", "Do you need accessibility assistance?", ["Yes", "No"])],
+        "rules": [
+            rule("age", ">=", 18, "Applicant must be at least 18 years old for this demonstration request"),
+            rule("needs_accessibility_support", "==", "Yes", "This demonstration service is for applicants requesting accessibility assistance"),
+        ],
+    },
     "shop-licence": {
         "domain": "regulatory", "code": "LIC",
         "title": "Shop & Establishment Licence",
@@ -270,4 +343,94 @@ SCHEMES = {
             rule("premises", "in", ["Commercial", "Mixed use"], "Premises must be commercial or mixed-use"),
         ],
     },
+    "home-business-permit-assistance": {
+        "domain": "regulatory", "code": "HBP",
+        "title": "Home Business Permit Guidance (Demonstration)",
+        "summary": "Demonstration checklist for adults preparing a small home-business permit request.",
+        "benefit": "Permit application preparation only; the portal does not issue licences",
+        "status": "Demonstration only — local-authority rules vary",
+        "source_status": "Demonstration only — not an official licensing policy",
+        "guideline": "knowledge/schemes/home-business-permit-assistance/guideline.md",
+        "docs": ["address_proof", "premises_proof", "business_plan"],
+        "fields": [num("age", "Applicant age", 18, 100, 30),
+                   num("employees", "Number of employees", 0, 100, 1),
+                   pick("premises", "Type of premises", ["Residential", "Mixed use", "Commercial"]),
+                   pick("owner_consent", "Do you have written premises-owner consent, if required?", ["Yes", "No"])],
+        "rules": [
+            rule("age", ">=", 18, "Applicant must be at least 18 years old"),
+            rule("employees", "<=", 10, "This demonstration checklist applies to businesses with no more than 10 employees"),
+            rule("premises", "in", ["Residential", "Mixed use"], "This demonstration service is for home-based or mixed-use premises"),
+            rule("owner_consent", "==", "Yes", "Written premises-owner consent must be available where applicable"),
+        ],
+    },
+    "temporary-event-permit": {
+        "domain": "regulatory", "code": "TEP",
+        "title": "Temporary Event Permit Guidance (Demonstration)",
+        "summary": "Demonstration checklist for adults preparing a temporary public-event permit request.",
+        "benefit": "Permit application preparation only; approval rests with the competent local authority",
+        "status": "Demonstration only — local-authority rules vary",
+        "source_status": "Demonstration only — not an official licensing policy",
+        "guideline": "knowledge/schemes/temporary-event-permit/guideline.md",
+        "docs": ["address_proof", "premises_proof", "self_declaration"],
+        "fields": [num("age", "Applicant age", 18, 100, 30),
+                   num("event_days", "Event duration (days)", 1, 30, 1),
+                   pick("venue_permission", "Do you have venue-owner permission?", ["Yes", "No"])],
+        "rules": [
+            rule("age", ">=", 18, "Applicant must be at least 18 years old"),
+            rule("event_days", "between", [1, 7], "This demonstration checklist covers events lasting 1 to 7 days"),
+            rule("venue_permission", "==", "Yes", "Venue-owner permission is required for this demonstration"),
+        ],
+    },
 }
+
+
+def get_scheme(scheme_id: str) -> dict | None:
+    """Return a scheme definition by ID."""
+    return SCHEMES.get(scheme_id)
+
+
+def search_schemes(query: str, domain: str | None = None) -> list[tuple[str, dict, int]]:
+    """Rank schemes using a lightweight, deterministic natural-language search."""
+    text = re.sub(r"[^a-z0-9]+", " ", (query or "").lower()).strip()
+    if not text:
+        matches = [
+            (scheme_id, scheme, 0)
+            for scheme_id, scheme in SCHEMES.items()
+            if domain is None or scheme["domain"] == domain
+        ]
+        return matches
+
+    terms = set(text.split())
+    synonyms = {
+        "college": {"education", "student", "scholarship", "undergraduate", "study"},
+        "student": {"education", "scholarship", "college", "marks", "study"},
+        "education": {"student", "scholarship", "college", "study"},
+        "certificate": {"citizen", "income", "residence", "caste", "proof"},
+        "income": {"certificate", "income", "family", "welfare"},
+        "farmer": {"agriculture", "business", "loan", "subsidy"},
+        "pension": {"old", "age", "senior", "monthly", "social"},
+        "medical": {"health", "treatment", "hospital", "insurance"},
+        "hospital": {"medical", "health", "treatment", "insurance"},
+        "business": {"shop", "loan", "licence", "establishment"},
+        "licence": {"shop", "business", "establishment", "permit"},
+        "girl": {"female", "women", "education", "penn"},
+    }
+    expanded = set(terms)
+    for term in terms:
+        expanded.update(synonyms.get(term, set()))
+
+    matches: list[tuple[str, dict, int]] = []
+    for scheme_id, scheme in SCHEMES.items():
+        if domain is not None and scheme["domain"] != domain:
+            continue
+        haystack = " ".join([
+            scheme_id,
+            scheme["title"],
+            scheme["summary"],
+            scheme.get("benefit", ""),
+            scheme["domain"],
+        ]).lower()
+        score = sum(1 for term in expanded if term in haystack)
+        if score:
+            matches.append((scheme_id, scheme, score))
+    return sorted(matches, key=lambda item: (-item[2], item[1]["title"]))
