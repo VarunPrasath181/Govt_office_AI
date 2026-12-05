@@ -136,7 +136,13 @@ def _init_state() -> None:
 
 
 _init_state()
+# Apply redesigned UI theme using existing accessibility settings
+from ui.theme import inject_theme
 
+st.session_state["ui_text_scale_label"] = st.session_state["text_size"]
+st.session_state["ui_high_contrast"] = st.session_state["high_contrast"]
+
+inject_theme()
 # Sidebar: BYOK / System One Configuration
 with st.sidebar:
     st.header("AI & RAG Settings (BYOK)")

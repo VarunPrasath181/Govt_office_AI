@@ -22,7 +22,7 @@ from backend.store import (
     save_application,
     save_application_document,
 )
-
+from ui.components import render_scheme_catalogue, normalize_scheme
 
 def _queue_prefill(session_state, scheme_id: str, values: dict) -> None:
     key = f"pending_prefill_{scheme_id}"
@@ -59,23 +59,38 @@ def _scheme_result_card(scheme_id: str, scheme: dict) -> None:
 
 
 def show_citizen_portal(store_path):
-    st.subheader("Government Services")
     if st.session_state.get("citizen_portal_page", "catalogue") != "application":
         search = st.text_input(
             "Search services",
             placeholder="Try “income certificate”, “college scholarship”, or “pension”",
             key="citizen_scheme_search",
         )
-        domain_options = {"All categories": None, **{v["title"]: k for k, v in DOMAINS.items()}}
-        domain_label = st.selectbox("Category", list(domain_options.keys()))
-        domain = domain_options[domain_label]
 
-        results = search_schemes(search, domain=domain)
+        results = search_schemes(search)
+
         if not results:
             st.info("No catalogue match found. Try a broader service or need.")
+            return
 
+        # Keep the original scheme IDs while adapting data for the new cards.
+        scheme_items = []
         for scheme_id, scheme, _score in results[:8]:
-            _scheme_result_card(scheme_id, scheme)
+            item = dict(scheme)
+            item["id"] = scheme_id
+            item["category"] = DOMAINS.get(scheme["domain"], {}).get(
+                "title", scheme["domain"]
+            )
+            scheme_items.append(item)
+
+        action, chosen_id = render_scheme_catalogue(
+            scheme_items,
+            key="citizen_catalogue",
+        )
+
+        if action and chosen_id:
+            st.session_state.selected_scheme_id = chosen_id
+            st.session_state.citizen_portal_page = "application"
+            st.rerun()
 
         return
 
