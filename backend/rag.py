@@ -14,6 +14,11 @@ from backend.config import LLMConfig
 KNOWLEDGE_DIR = Path(__file__).resolve().parent.parent / "knowledge"
 CHROMA_DIR = Path(__file__).resolve().parent.parent / ".chroma_db"
 
+GUIDELINE_ID_ALIASES = {
+    "merit-scholarship": "scholarship",
+    "old-age-pension": "senior_pension",
+}
+
 
 @dataclass
 class GuidelineChunk:
@@ -74,11 +79,12 @@ def load_guideline_chunks(
     if not target_dir.exists():
         return []
     chunks: list[GuidelineChunk] = []
+    source_scheme_id = GUIDELINE_ID_ALIASES.get(scheme_id, scheme_id)
     for md_file in sorted(target_dir.rglob("*.md")):
         content = md_file.read_text(encoding="utf-8")
         source = md_file.relative_to(target_dir).as_posix()
         meta = _parse_scheme_metadata(content, source)
-        if scheme_id and meta["id"] != scheme_id:
+        if source_scheme_id and meta["id"] != source_scheme_id:
             continue
         sections = re.split(r"(?=^##\s+)", content, flags=re.MULTILINE)
         for raw in sections:
@@ -101,7 +107,7 @@ def load_guideline_chunks(
                     section_id=sec_id,
                     title=title,
                     text=body,
-                    scheme_id=meta["id"],
+                    scheme_id=scheme_id or meta["id"],
                     source=source,
                     source_status=source_status,
                 )
@@ -295,7 +301,15 @@ def answer_guideline_question(
             conf_note = f" *(System One `{cfg.model}`, p={prob:.2f})*" if isinstance(prob, (int, float)) else ""
             return {
                 "answer": f"Based on **{chosen.section_id} ({chosen.title})**{conf_note}:\n\n{chosen.text}",
-                "citations": [{"section_id": chosen.section_id, "title": chosen.title, "text": chosen.text}],
+                "citations": [
+                    {
+                        "section_id": chosen.section_id,
+                        "title": chosen.title,
+                        "text": chosen.text,
+                        "source": chosen.source,
+                        "source_status": chosen.source_status,
+                    }
+                ],
                 "used_fallback": False,
             }
         except Exception:

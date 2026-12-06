@@ -1,5 +1,7 @@
 """Unit tests for Govt Office AI 8-step workflow (DigiLocker, AI, Rules, Officer Store)."""
 
+from io import BytesIO
+import json
 from pathlib import Path
 
 from backend.ai_processor import process_documents_with_ai
@@ -13,6 +15,7 @@ from backend.digilocker import (
 )
 from backend.rag import (
     answer_guideline_question,
+    GuidelineChunk,
     list_available_schemes,
     load_guideline_chunks,
     retrieve_guidelines,
@@ -189,6 +192,54 @@ def test_rag_precision_filters_unrelated_sections():
     income_hits = retrieve_guidelines("What is the maximum annual income?", scheme_id="scholarship", top_k=3)
     assert len(income_hits) >= 1
     assert any(h.section_id == "Section 3" for h in income_hits)
+
+
+def test_catalogue_scheme_ids_resolve_guidelines(monkeypatch):
+    monkeypatch.setattr(
+        "backend.rag._embed_texts",
+        lambda texts, config=None: [[0.0] * 128 for _ in texts],
+    )
+
+    for scheme_id in ("merit-scholarship", "old-age-pension"):
+        hits = retrieve_guidelines(
+            "eligibility and required documents",
+            scheme_id=scheme_id,
+            top_k=3,
+        )
+        assert hits
+        assert all(hit.scheme_id == scheme_id for hit in hits)
+
+
+def test_systemone_guideline_answer_preserves_citation_metadata(monkeypatch):
+    monkeypatch.setattr(
+        "backend.rag.retrieve_guidelines",
+        lambda *args, **kwargs: [
+            GuidelineChunk(
+                section_id="Section 1",
+                title="Eligibility",
+                text="Applicants must meet the listed requirements.",
+                scheme_id="merit-scholarship",
+                source="scholarship_guidelines.md",
+                source_status="Unverified — source not independently verified",
+            )
+        ],
+    )
+    response = BytesIO(
+        json.dumps(
+            {"answers": {"best_section": {"choice": "Section 1", "probability": 0.9}}}
+        ).encode("utf-8")
+    )
+    monkeypatch.setattr("backend.rag.urllib.request.urlopen", lambda *args, **kwargs: response)
+
+    result = answer_guideline_question(
+        "What are the eligibility requirements?",
+        scheme_id="merit-scholarship",
+        config=LLMConfig(provider="systemone", model="d1:3b"),
+    )
+
+    citation = result["citations"][0]
+    assert citation["source"] == "scholarship_guidelines.md"
+    assert citation["source_status"].startswith("Unverified")
 
 
 def test_dynamic_md_scheme_upload(tmp_path: Path):
