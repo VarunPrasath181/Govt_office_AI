@@ -5,6 +5,12 @@ if (Test-Path "requirements-ocr.txt") {
     python -m pip install -r requirements-ocr.txt
 }
 
+Write-Host "Pre-downloading faster-whisper 'base' model (cached on first run, ~74 MB)..." -ForegroundColor Cyan
+python -c "from faster_whisper import WhisperModel; WhisperModel('base', device='cpu', compute_type='int8'); print('Whisper base model ready.')"
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Whisper model download failed; transcription will retry on first use." -ForegroundColor Yellow
+}
+
 if (Get-Command ollama -ErrorAction SilentlyContinue) {
     Write-Host "Ensuring Ollama d1:3b System One model is available..." -ForegroundColor Cyan
     ollama pull d1:3b

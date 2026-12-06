@@ -53,7 +53,7 @@ def show_apply(scheme_id):
             )
             continue
 
-        found = ex.extract_fields(result.text)
+        found = ex.extract_fields(result.text, d)
 
         for key in DOCS[d]["provides"]:
             if key in found:

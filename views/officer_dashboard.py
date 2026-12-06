@@ -8,6 +8,12 @@ from backend.store import (
     load_applications,
     record_officer_decision,
 )
+from ui.components import (
+    render_login,
+    kpi_cards_html,
+    donut_chart_html,
+    ageing_cards_html,
+)
 
 # ==============================================================================
 # TAB 2: OFFICER DASHBOARD (Authenticated)
@@ -17,17 +23,15 @@ def show_officer_dashboard(store_path):
     expected_passcode = os.getenv("OFFICER_PASSCODE", "govt2026")
 
     if not st.session_state.officer_authenticated:
-        with st.container(border=True):
-            st.warning("Officer authentication required to view citizen applications or manage schemes.")
-            off_id_in = st.text_input("Officer ID", placeholder="e.g. officer", key="login_off_id")
-            off_pass_in = st.text_input("Passcode", type="password", placeholder="Demo passcode: govt2026", key="login_off_pass")
-            if st.button("Sign In as Officer", type="primary"):
-                if off_id_in.strip() and off_pass_in == expected_passcode:
-                    st.session_state.officer_authenticated = True
-                    st.session_state.officer_id = off_id_in.strip()
-                    st.rerun()
-                else:
-                    st.error("Invalid Officer ID or passcode.")
+        login = render_login(key="officer_login")
+
+        if login["submitted"]:
+            if login["officer_id"] and login["passcode"] == expected_passcode:
+                st.session_state.officer_authenticated = True
+                st.session_state.officer_id = login["officer_id"]
+                st.rerun()
+            else:
+                st.error("Invalid Officer ID or passcode.")
     else:
         col_hdr, col_out = st.columns([4, 1])
         col_hdr.success(f"Signed in as **{st.session_state.officer_id}**")
@@ -48,11 +52,35 @@ def show_officer_dashboard(store_path):
         if not apps:
             st.info("No applications submitted yet. Submit one in the Citizen Portal tab.")
         else:
-            c1, c2, c3, c4 = st.columns(4)
-            c1.metric("Total", len(apps))
-            c2.metric("Pending Review", sum(1 for a in apps if a.citizen_status == "PENDING_OFFICER_REVIEW"))
-            c3.metric("Approved", sum(1 for a in apps if a.citizen_status == "APPROVED"))
-            c4.metric("Rejected / Info", sum(1 for a in apps if a.citizen_status in ("REJECTED", "NEEDS_INFO")))
+            st.markdown(
+    kpi_cards_html([
+        {
+            "label": "Total Applications",
+            "value": len(apps),
+            "tone": "info",
+            "icon": "total",
+        },
+        {
+            "label": "Pending Review",
+            "value": sum(1 for a in apps if a.citizen_status == "PENDING_OFFICER_REVIEW"),
+            "tone": "warning",
+            "icon": "pending",
+        },
+        {
+            "label": "Approved",
+            "value": sum(1 for a in apps if a.citizen_status == "APPROVED"),
+            "tone": "success",
+            "icon": "approved",
+        },
+        {
+            "label": "Rejected / Info",
+            "value": sum(1 for a in apps if a.citizen_status in ("REJECTED", "NEEDS_INFO")),
+            "tone": "danger",
+            "icon": "rejected",
+        },
+    ]),
+    unsafe_allow_html=True,
+)
             
             # Application Status Distribution
             st.divider()
@@ -82,32 +110,10 @@ def show_officer_dashboard(store_path):
                 "Applications": list(status_counts.values()),
             }
 
-            fig = px.pie(
-                chart_data,
-                names="Status",
-                values="Applications",
-                hole=0.55,
-                color="Status",
-                color_discrete_map={
-                    "Rejected": "#EF4444",
-                    "Approved": "#22C55E",
-                    "Pending Review": "#3B82F6",
-                    "Needs Info": "#EAB308",
-                },
-            )
-
-            fig.update_traces(
-                textinfo="label+percent",
-                hovertemplate="%{label}: %{value}<extra></extra>",
-            )
-
-            fig.update_layout(
-                showlegend=True,
-                margin=dict(t=20, b=20, l=20, r=20),
-                legend_title_text="Application Status",
-            )
-
-            st.plotly_chart(fig, use_container_width=True)
+            st.markdown(
+    donut_chart_html(status_counts, title="Application Status Distribution"),
+    unsafe_allow_html=True,
+)
 
 
                         
@@ -146,12 +152,15 @@ def show_officer_dashboard(store_path):
                     delayed_count += 1
                     priority_map[app.ref_no] = "High"
 
-            age1, age2, age3, age4 = st.columns(4)
-
-            age1.metric("New (0–3 days)", new_count)
-            age2.metric("Waiting (4–7 days)", waiting_count)
-            age3.metric("Delayed (>7 days)", delayed_count)
-            age4.metric("Completed", completed_count)
+            st.markdown(
+    ageing_cards_html({
+        "New": new_count,
+        "Waiting": waiting_count,
+        "Delayed": delayed_count,
+        "Completed": completed_count,
+    }),
+    unsafe_allow_html=True,
+)
 
             filter_col1, filter_col2 = st.columns(2)
 
