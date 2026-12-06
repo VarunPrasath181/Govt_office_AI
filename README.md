@@ -184,7 +184,7 @@ This installs additional packages for scanned PDF and image processing.
 If you want to use the OpenAI-compatible chat or Whisper API provider, install:
 
 ```bash
-pip install openai
+python -m pip install openai
 ```
 
 ---
