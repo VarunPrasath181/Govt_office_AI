@@ -382,8 +382,15 @@ Govt_office_AI/
 
 ---
 
-## 👥 Team
+## 👥 Team Members
 
-Developed as a team project for a hackathon under the **Automation** track.
+This project was developed by a team of four contributors for a hackathon under the **Automation** track.
 
-The project combines AI-assisted document processing, scheme guideline retrieval, application verification, and government service workflow automation.
+| GitHub Username | Contributor |
+|---|---|
+| [@VarunPrasath181](https://github.com/VarunPrasath181) | M. Varun Prasath |
+| [@RocketBuddyBro](https://github.com/RocketBuddyBro) | RocketBuddyBro |
+| [@Harish-kae](https://github.com/Harish-kae) | EMINENCE |
+| [@Fir3TK](https://github.com/Fir3TK) | firetk |
+
+**Project:** Govt Office AI — AI-powered government service automation.
