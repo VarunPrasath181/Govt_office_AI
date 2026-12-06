@@ -387,3 +387,49 @@ Additional folders and modules may exist in the repository.
 Developed as a team project for a hackathon under the **Automation** track.
 
 The project combines AI-assisted document processing, scheme guideline retrieval, application verification, and government service workflow automation.
+### Environment Configuration
+
+The project uses a `.env` file to configure the AI provider, model, Ollama endpoint, and demo officer passcode.
+
+**1. Create your environment file**
+
+After cloning the repository, run:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+**2. Configure your settings**
+
+Open `.env` and adjust the values if required:
+
+```env
+LLM_PROVIDER=systemone
+LLM_MODEL=d1:3b
+LLM_API_KEY=your-api-key-here
+OLLAMA_BASE_URL=http://localhost:11434
+OFFICER_PASSCODE=change-this-demo-passcode
+```
+
+**3. Supported AI providers**
+
+- `systemone` – Local System One model through Ollama (default).
+- `ollama` – Local Ollama chat models.
+- `gemini` – Google Gemini API.
+- `openai_compatible` – OpenAI-compatible API providers.
+- `mock` – Demonstration/testing mode.
+
+For cloud providers, add your own API key to `LLM_API_KEY`.
+
+**4. Important security note**
+
+- Never commit your `.env` file or real API keys.
+- `.env.example` contains placeholders and is safe to share.
+- `OFFICER_PASSCODE` is for local demonstration only, not production authentication.
+
+**5. Install dependencies**
+
+```powershell
+pip install -r requirements.txt
+```
+
