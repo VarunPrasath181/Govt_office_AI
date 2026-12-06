@@ -315,6 +315,27 @@ def answer_guideline_question(
         except Exception:
             pass
 
+    if cfg.provider in ("gemini", "openai_compatible") and cfg.api_key and cfg.api_key != "your-api-key-here":
+        try:
+            from backend.languages import _call_chat_llm
+
+            context = "\n\n".join(f"[{c.section_id}: {c.title}]\n{c.text}" for c in retrieved)
+            prompt = (
+                "You are a helpful government scheme assistant. Answer the citizen's question "
+                "ONLY using the official guideline sections below, and cite the section numbers "
+                "(e.g., Section 3.1) in your answer. Keep it concise (2-4 sentences).\n\n"
+                f"Guidelines:\n{context}\n\nQuestion: {question}"
+            )
+            ans = _call_chat_llm(prompt, cfg)
+            if ans:
+                return {
+                    "answer": ans,
+                    "citations": citations,
+                    "used_fallback": False,
+                }
+        except Exception:
+            pass
+
     if cfg.provider == "ollama":
         try:
             context = "\n\n".join(f"[{c.section_id}: {c.title}]\n{c.text}" for c in retrieved)

@@ -15,6 +15,9 @@ from backend.digilocker import (
     verify_otp_and_fetch,
 )
 from backend.rag import answer_guideline_question
+from backend.languages import translate_text
+from backend.voice import transcribe_audio
+from backend.voice_assistant import handle_voice_command
 from backend.schemes import DOCS, DOMAINS, SCHEMES, search_schemes
 from backend.store import (
     ApplicationRecord,
@@ -58,7 +61,60 @@ def _scheme_result_card(scheme_id: str, scheme: dict) -> None:
             st.rerun()
 
 
+def _qa_llm_config() -> LLMConfig:
+    """Use Gemini/Cloud for Q&A & Voice when selected or API key is set; else local Ollama."""
+    t_model = st.session_state.get("translator_model", "llama3.2:3b")
+    api_key = st.session_state.get("llm_api_key", "")
+    if "gemini" in t_model.lower() and api_key and api_key != "your-api-key-here":
+        return LLMConfig(provider="gemini", model=t_model, api_key=api_key)
+    if st.session_state.get("llm_provider") in ("gemini", "openai_compatible") and api_key:
+        return LLMConfig(
+            provider=st.session_state.llm_provider,
+            model=st.session_state.llm_model,
+            api_key=api_key,
+        )
+    return LLMConfig(provider="ollama", model=t_model, api_key=api_key)
+
+
 def show_citizen_portal(store_path):
+    with st.container(border=True):
+        st.markdown("**Voice Assistant (Whisper STT + RAG)**")
+        st.caption("Speak in English, Hindi, or Tamil to ask scheme rules, switch language, or autofill details.")
+        top_audio = st.audio_input("Tap microphone to speak", key="voice_in_global")
+        if top_audio is not None and st.button("Transcribe & Ask / Assist", key="voice_btn_global", type="primary"):
+            qa_cfg = _qa_llm_config()
+            active_scheme = st.session_state.get("selected_scheme_id", "merit-scholarship")
+            with st.spinner("Transcribing with Whisper..."):
+                tr = transcribe_audio(
+                    top_audio.getvalue(),
+                    language_hint=st.session_state.get("portal_language", "en"),
+                    config=qa_cfg,
+                )
+            if tr["error"] or not tr["text"]:
+                st.warning(tr["error"] or "Could not hear speech. Please try again.")
+            else:
+                st.info(f"**Transcript ({tr['language']}, {tr['provider']}):** {tr['text']}")
+                res = handle_voice_command(
+                    tr["text"],
+                    tr["language"],
+                    st.session_state.get("portal_language", "en"),
+                    active_scheme,
+                    config=qa_cfg,
+                    translator_model=qa_cfg.model,
+                )
+                if res["switch_language"]:
+                    st.session_state.portal_language = res["switch_language"]
+                if res["fill_fields"]:
+                    mapped = dict(res["fill_fields"])
+                    if "annual_income" in mapped:
+                        mapped["income"] = mapped.pop("annual_income")
+                    if "marks_percent" in mapped:
+                        mapped["marks"] = mapped.pop("marks_percent")
+                    _queue_prefill(st.session_state, active_scheme, mapped)
+                st.success(res["reply_localized"])
+                if res["fill_fields"] or res["switch_language"]:
+                    st.rerun()
+
     if st.session_state.get("citizen_portal_page", "catalogue") != "application":
         search = render_hero(search_key="citizen_scheme_search")
 
@@ -113,19 +169,59 @@ def show_citizen_portal(store_path):
             with st.expander("Programme overview"):
                 st.write(scheme["govt_action"])
 
+        with st.expander("Voice & Multilingual Assistant (Whisper + RAG)"):
+            st.caption("Speak in English, Hindi, or Tamil to ask rules, switch language, or autofill form fields.")
+            audio_val = st.audio_input("Record voice command", key=f"voice_in_{selected_id}")
+            if audio_val is not None and st.button("Transcribe & Assist", key=f"voice_btn_{selected_id}"):
+                cfg = LLMConfig(
+                    provider=st.session_state.llm_provider,
+                    model=st.session_state.llm_model,
+                    api_key=st.session_state.llm_api_key,
+                )
+                t_model = st.session_state.get("translator_model", "llama3.2:3b")
+                with st.spinner("Transcribing with Whisper and processing..."):
+                    tr = transcribe_audio(
+                        audio_val.getvalue(),
+                        language_hint=st.session_state.get("portal_language", "en"),
+                        config=cfg,
+                    )
+                if tr["error"] or not tr["text"]:
+                    st.warning(tr["error"] or "Could not hear speech. Please try again.")
+                else:
+                    st.info(f"**Transcript ({tr['language']}, {tr['provider']}):** {tr['text']}")
+                    res = handle_voice_command(
+                        tr["text"],
+                        tr["language"],
+                        st.session_state.get("portal_language", "en"),
+                        selected_id,
+                        config=cfg,
+                        translator_model=t_model,
+                    )
+                    if res["switch_language"]:
+                        st.session_state.portal_language = res["switch_language"]
+                    if res["fill_fields"]:
+                        mapped = dict(res["fill_fields"])
+                        if "annual_income" in mapped:
+                            mapped["income"] = mapped.pop("annual_income")
+                        if "marks_percent" in mapped:
+                            mapped["marks"] = mapped.pop("marks_percent")
+                        _queue_prefill(st.session_state, selected_id, mapped)
+                    st.success(res["reply_localized"])
+                    if res["fill_fields"] or res["switch_language"]:
+                        st.rerun()
+
         rag_q = st.text_input(
             "Ask about eligibility or documents",
             key=f"rag_{selected_id}",
             placeholder="e.g. What documents are required?",
         )
         if st.button("Ask official-guideline assistant", key=f"ask_guidelines_{selected_id}") and rag_q.strip():
-            cfg = LLMConfig(
-                provider=st.session_state.llm_provider,
-                model=st.session_state.llm_model,
-                api_key=st.session_state.llm_api_key,
-            )
-            rag_answer = answer_guideline_question(rag_q, scheme_id=selected_id, config=cfg)
-            st.markdown(rag_answer["answer"])
+            cfg = _qa_llm_config()
+            p_lang = st.session_state.get("portal_language", "en")
+            q_en = translate_text(rag_q, "en", source_lang=p_lang, config=cfg, translator_model=cfg.model) if p_lang != "en" else rag_q
+            rag_answer = answer_guideline_question(q_en, scheme_id=selected_id, config=cfg)
+            ans_text = translate_text(rag_answer["answer"], p_lang, source_lang="en", config=cfg, translator_model=cfg.model) if p_lang != "en" else rag_answer["answer"]
+            st.markdown(ans_text)
             for citation in rag_answer["citations"]:
                 st.caption(
                     f"{citation['source']} · {citation['section_id']} — {citation['title']} "

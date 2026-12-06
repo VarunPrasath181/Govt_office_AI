@@ -11,7 +11,7 @@ from backend import extractor as ex
 from backend.ai_processor import process_documents_with_ai
 from backend.audit import generate_receipt_text
 from backend.config import DEFAULT_SYSTEMONE_MODEL, LLMConfig
-from backend.languages import SCHEDULED_LANGUAGES, capability_status
+from backend.languages import SUPPORTED_LANGUAGES, capability_status
 from backend.digilocker import (
     DEMO_OTP,
     list_demo_citizens,
@@ -125,6 +125,7 @@ def _init_state() -> None:
         "officer_id": "",
         "llm_provider": "systemone",
         "llm_model": DEFAULT_SYSTEMONE_MODEL,
+        "translator_model": "llama3.2:3b",
         "llm_api_key": "",
         "portal_language": "en",
         "text_size": "Standard",
@@ -146,26 +147,59 @@ inject_theme()
 # Sidebar: BYOK / System One Configuration
 with st.sidebar:
     st.header("AI & RAG Settings (BYOK)")
-    st.session_state.llm_provider = st.selectbox(
-        "AI / System One Provider",
-        ["systemone", "ollama", "gemini", "openai_compatible", "mock"],
-        index=["systemone", "ollama", "gemini", "openai_compatible", "mock"].index(st.session_state.llm_provider),
-        help="Uses Ollama System One (d1:3b /v1/systemone) by default. Cloud providers use the BYOK key below.",
+    provider_options = ["systemone", "gemini", "openai_compatible"]
+    current_provider = (
+        st.session_state.llm_provider
+        if st.session_state.llm_provider in provider_options
+        else "systemone"
     )
-    st.session_state.llm_model = st.text_input(
-        "Model Name",
-        value=st.session_state.llm_model,
-        help="e.g. d1:3b, llama3.2:3b, or cloud model ID",
+    st.session_state.llm_provider = st.selectbox(
+        "Decision Model Profile",
+        provider_options,
+        index=provider_options.index(current_provider),
+        format_func=lambda p: {
+            "systemone": "Local System One (Ollama d1:3b)",
+            "gemini": "Cloud BYOK (Gemini)",
+            "openai_compatible": "Cloud BYOK (OpenAI / Typesafe Jev)",
+        }[p],
+        help="Choose local Ollama System One (d1:3b) or a BYOK cloud decision model.",
+    )
+    model_choices = {
+        "systemone": ["d1:3b"],
+        "gemini": ["gemini-3.5-flash-lite", "gemini-2.5-pro", "gemini-2.5-flash-lite"],
+        "openai_compatible": ["gpt-4o-mini", "gpt-4o", "typesafe-jev-1"],
+    }[st.session_state.llm_provider]
+    current_model = (
+        st.session_state.llm_model
+        if st.session_state.llm_model in model_choices
+        else model_choices[0]
+    )
+    st.session_state.llm_model = st.selectbox(
+        "Decision Model",
+        model_choices,
+        index=model_choices.index(current_model),
     )
     st.session_state.llm_api_key = st.text_input(
-        "BYOK Cloud API Key (Placeholder)",
+        "BYOK Cloud API Key (Gemini / OpenAI)",
         value=st.session_state.llm_api_key,
         type="password",
-        placeholder="your-api-key-here",
-        help="Optional: plug in Typesafe Jev, Gemini, or OpenAI-compatible key.",
+        placeholder="Paste Gemini or OpenAI API key",
+        help="Used for Cloud BYOK decisions and Gemini Q&A / Translation.",
+    )
+    qa_choices = ["llama3.2:3b", "gemini-3.5-flash-lite", "hf.co/LiquidAI/LFM2.5-2.6B-GGUF:Q4_K_M"]
+    current_qa = (
+        st.session_state.translator_model
+        if st.session_state.translator_model in qa_choices
+        else qa_choices[0]
+    )
+    st.session_state.translator_model = st.selectbox(
+        "Q&A / Voice / Translator Model",
+        qa_choices,
+        index=qa_choices.index(current_qa),
+        help="Select Gemini (requires BYOK key above) or local Ollama for Q&A, voice, and translation.",
     )
     st.header("Accessibility")
-    language_options = {"English": "en", **SCHEDULED_LANGUAGES}
+    language_options = {v: k for k, v in SUPPORTED_LANGUAGES.items()}
     language_label = st.selectbox(
         "Interface language",
         list(language_options.keys()),
@@ -182,9 +216,7 @@ with st.sidebar:
         "High contrast",
         value=st.session_state.high_contrast,
     )
-    feature_status = capability_status("text", st.session_state.portal_language)
-    if feature_status != "available":
-        st.caption("Text interface selected; translation provider is not configured.")
+    st.caption(f"Voice STT: `faster-whisper (local)` / `BYOK Whisper` | Language: `{language_label}`")
     ocr_name = ex.ocr_engine_name()
     st.caption(f"OCR Engine: `{ocr_name or 'pypdf text-only'}`")
     st.caption("RAG Vector Store: `ChromaDB` (auto-indexed from `knowledge/*.md`)")
