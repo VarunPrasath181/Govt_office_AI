@@ -172,7 +172,7 @@ python -m pip install -r requirements.txt
 OCR dependencies are maintained separately.
 
 ```bash
-pip install -r requirements_ocs.txt
+python -m pip install -r requirements-ocr.txt
 ```
 
 This installs additional packages for scanned PDF and image processing.
