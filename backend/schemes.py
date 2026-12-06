@@ -28,16 +28,33 @@ DOCS = {
     "medical_estimate": {"label": "Hospital Treatment Estimate", "provides": []},
     "business_plan": {"label": "Business Plan", "provides": []},
     "bank_statement": {"label": "Bank Statement", "provides": []},
-    "address_proof": {"label": "Address Proof", "provides": []},
+    "address_proof": {
+    "label": "Address Proof",
+    "provides": ["name", "house_number", "street", "area",
+                 "district", "state", "pincode"]
+},
     "premises_proof": {"label": "Premises Ownership / Rent Proof", "provides": []},
     "photo": {"label": "Passport-size Photograph", "provides": []},
     "caste_certificate": {"label": "Caste / Community Certificate", "provides": []},
     "birth_record": {"label": "Birth Record / Hospital Certificate", "provides": []},
-    "bank_passbook": {"label": "Aadhaar-linked Bank Passbook", "provides": []},
+    "bank_passbook": {
+    "label": "Aadhaar-linked Bank Passbook",
+    "provides": ["bank_name", "bank_branch",
+                 "account_holder", "account_type"]
+},
     "school_tc": {"label": "School Transfer / Study Certificate (Class 6-12)", "provides": []},
     "admission_proof": {"label": "College Admission Proof / Fee Receipt", "provides": []},
-    "ration_card": {"label": "Family / Ration Card", "provides": []},
-    "self_declaration": {"label": "Self-declaration Form (head of family)", "provides": []},
+    "ration_card": {
+    "label": "Family / Ration Card",
+    "provides": ["ration_card_number", "head_of_family",
+                 "family_members", "ration_category",
+                 "address", "district", "state", "pincode"]
+},
+    "self_declaration": {
+    "label": "Self-declaration Form (head of family)",
+    "provides": ["name", "declared_age", "address",
+                 "district", "declared_income", "declaration_date"]
+},
 }
 
 

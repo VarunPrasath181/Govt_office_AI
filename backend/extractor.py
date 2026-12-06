@@ -31,6 +31,25 @@ DOC_FIELDS = {
     "aadhaar": ["name", "age"],
     "income_certificate": ["income"],
     "marksheet": ["marks"],
+
+    "ration_card": [
+        "ration_card_number", "head_of_family", "family_members",
+        "ration_category", "address", "district", "state", "pincode"
+    ],
+
+    "address_proof": [
+        "name", "house_number", "street", "area",
+        "district", "state", "pincode"
+    ],
+
+    "bank_passbook": [
+        "bank_name", "bank_branch", "account_holder", "account_type"
+    ],
+
+    "self_declaration": [
+        "name", "declared_age", "address", "district",
+        "declared_income", "declaration_date"
+    ],
 }
 
 MAX_BYTES = 10 * 1024 * 1024  # refuse files above 10 MB
@@ -399,7 +418,14 @@ def _find_name(text):
     return None
 
 
-_MONEY = re.compile(r"(\u20b9|rs\.?|inr)?\s*(\d[\d,]*(?:\.\d+)?)\s*(?:/-)?\s*(lakhs?|lacs?)?", re.I)
+
+_MONEY = re.compile(
+    r"(\u20b9|rs\.?|inr)?\s*"
+    r"((?:\d{1,3}(?:,\d{2})*,\d{3}|\d+)(?:\.\d+)?)"
+    r"\s*(?:/-)?\s*(lakhs?|lacs?)?",
+    re.I,
+)
+
 
 
 def _money_in(segment: str):
@@ -461,16 +487,110 @@ def _find_marks(text):
         return float(m.group(1))
     return None
 
+def _label_value(text, label):
+    # OCR sometimes removes spaces between words in labels.
+    label_pattern = r"\s*".join(re.escape(part) for part in label.split())
+    pattern = r"^\s*" + label_pattern + r"\s*[:\-–]\s*(.*?)\s*$"
 
-def extract_fields(text: str) -> dict:
-    """Pull name, age, income and marks out of document text."""
+    for line in text.split("\n"):
+        match = re.match(pattern, line, re.I)
+        if match:
+            value = match.group(1).strip()
+            if value:
+                # Restore spaces where OCR joins capitalized words.
+                value = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", value)
+                value = re.sub(r"\s*,\s*", ", ", value)
+                return value
+
+    return None
+
+
+
+def _label_integer(text, label):
+    value = _label_value(text, label)
+    if value:
+        match = re.search(r"\b\d+\b", value)
+        if match:
+            return int(match.group())
+
+    return None
+
+
+def _label_income(text, label):
+    value = _label_value(text, label)
+    return _money_in(value) if value else None
+
+
+def _label_date(text, label):
+    return _label_value(text, label)
+
+def extract_fields(text: str, document_type=None) -> dict:
+    """Extract supported fields from document text."""
+
     text = _clean_text(text or "")
+
     fields = {
         "name": _find_name(text),
         "income": _find_income(text),
         "marks": _find_marks(text),
     }
+
     born = _parse_dob(text)
     if born:
         fields["age"] = _age_from(born)
-    return {k: v for k, v in fields.items() if v is not None}
+
+    # RATION CARD
+    fields.update({
+        "ration_card_number": _label_value(text, "Card Number"),
+        "head_of_family": _label_value(text, "Head of Family"),
+        "family_members": _label_integer(text, "Family Members"),
+        "ration_category": _label_value(text, "Card Category"),
+    })
+
+    # ADDRESS
+    fields.update({
+        "address": _label_value(text, "Address"),
+        "house_number": _label_value(text, "House No"),
+        "street": _label_value(text, "Street"),
+        "area": _label_value(text, "Area"),
+        "district": _label_value(text, "District"),
+        "state": _label_value(text, "State"),
+        "pincode": _label_value(text, "PIN Code"),
+    })
+
+    # BANK PASSBOOK — intentionally excludes account number
+    fields.update({
+        "bank_name": _label_value(text, "Bank Name"),
+        "bank_branch": _label_value(text, "Branch"),
+        "account_holder": _label_value(text, "Account Holder"),
+        "account_type": _label_value(text, "Account Type"),
+    })
+
+    # SELF-DECLARATION — declarations are not independently verified
+    fields.update({
+        "declared_age": _label_integer(text, "Age"),
+        "declared_income": _label_income(text, "Annual Family Income"),
+        "declaration_date": _label_date(text, "Declaration Date"),
+    })
+
+    # Applicant Name is explicitly labelled in the new samples
+    applicant_name = _label_value(text, "Applicant Name")
+    if applicant_name:
+        fields["name"] = applicant_name
+
+    fields = {
+        key: value
+        for key, value in fields.items()
+        if value is not None
+    }
+
+    # Restrict results to the fields belonging to this document type.
+    if document_type and document_type in DOC_FIELDS:
+        allowed = DOC_FIELDS[document_type]
+        fields = {
+            key: value
+            for key, value in fields.items()
+            if key in allowed
+        }
+
+    return fields
