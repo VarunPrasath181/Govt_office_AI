@@ -106,7 +106,7 @@ _CSS = r"""
 }
 html{font-size:calc(16px * var(--go-scale));}
 .stApp{background:var(--go-ivory);color:var(--go-ink);font-family:var(--go-font);}
-.stApp p,.stApp li,.stApp label,.stApp span,.stApp div{font-family:var(--go-font);}
+.stApp p,.stApp li,.stApp label,.stApp div{font-family:var(--go-font);}
 header[data-testid="stHeader"]{background:transparent;}
 #MainMenu,footer{visibility:hidden;}
 .block-container{max-width:1200px;padding-top:1rem;padding-bottom:6rem;}

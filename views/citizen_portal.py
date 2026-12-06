@@ -22,7 +22,7 @@ from backend.store import (
     save_application,
     save_application_document,
 )
-from ui.components import render_scheme_catalogue, normalize_scheme
+from ui.components import render_scheme_catalogue, normalize_scheme, render_hero
 
 def _queue_prefill(session_state, scheme_id: str, values: dict) -> None:
     key = f"pending_prefill_{scheme_id}"
@@ -60,11 +60,7 @@ def _scheme_result_card(scheme_id: str, scheme: dict) -> None:
 
 def show_citizen_portal(store_path):
     if st.session_state.get("citizen_portal_page", "catalogue") != "application":
-        search = st.text_input(
-            "Search services",
-            placeholder="Try “income certificate”, “college scholarship”, or “pension”",
-            key="citizen_scheme_search",
-        )
+        search = render_hero(search_key="citizen_scheme_search")
 
         results = search_schemes(search)
 
@@ -74,7 +70,7 @@ def show_citizen_portal(store_path):
 
         # Keep the original scheme IDs while adapting data for the new cards.
         scheme_items = []
-        for scheme_id, scheme, _score in results[:8]:
+        for scheme_id, scheme, _score in results:
             item = dict(scheme)
             item["id"] = scheme_id
             item["category"] = DOMAINS.get(scheme["domain"], {}).get(

@@ -189,121 +189,128 @@ with st.sidebar:
     st.caption(f"OCR Engine: `{ocr_name or 'pypdf text-only'}`")
     st.caption("RAG Vector Store: `ChromaDB` (auto-indexed from `knowledge/*.md`)")
 
-tab_citizen, tab_officer, tab_track = st.tabs([
-    "1-4. Citizen Portal",
-    "5-6. Officer Dashboard",
-    "7. Track & Receipt",
-])
-with tab_citizen:
-    show_citizen_portal(STORE_PATH)
+active_tab = st.segmented_control(
+    "Portal",
+    ["Citizen Portal", "Officer Portal"],
+    key="active_tab",
+    label_visibility="collapsed",
+    default="Citizen Portal",
+)
+if active_tab == "Citizen Portal":
+    citizen_browse, citizen_track = st.tabs([
+        "Browse Services",
+        "Track Application",
+    ])
 
-with tab_officer:
-    show_officer_dashboard(STORE_PATH)
+    with citizen_browse:
+        show_citizen_portal(STORE_PATH)
 
-# ==============================================================================
-# TAB 3: TRACK & RECEIPT
-# ==============================================================================
-with tab_track:
-    st.subheader("Step 7: Track Application Status & Pre-Check Receipt")
-    apps = load_applications(STORE_PATH)
-    default_ref = st.session_state.last_ref_no or (apps[0].ref_no if apps else "")
-    lookup_ref = st.text_input("Enter Reference Number", value=default_ref, placeholder="e.g. SCH-2026-12345")
+    with citizen_track:
+        st.subheader("Track Application Status & Pre-Check Receipt")
+        apps = load_applications(STORE_PATH)
+        default_ref = st.session_state.last_ref_no or (apps[0].ref_no if apps else "")
+        lookup_ref = st.text_input("Enter Reference Number", value=default_ref, placeholder="e.g. SCH-2026-12345")
 
-    if lookup_ref.strip():
-        rec = get_application(lookup_ref, STORE_PATH)
-        if rec is None:
-            st.warning("No application found with that Reference Number.")
-        else:
-            status_map = {
+        if lookup_ref.strip():
+            rec = get_application(lookup_ref, STORE_PATH)
+            if rec is None:
+                st.warning("No application found with that Reference Number.")
+            else:
+                status_map = {
                 "PENDING_OFFICER_REVIEW": ("#2E86C1", "PENDING OFFICER REVIEW", "PENDING"),
                 "APPROVED": ("#1E8449", "APPROVED", "APPROVED"),
                 "REJECTED": ("#C0392B", "REJECTED", "REJECTED"),
                 "NEEDS_INFO": ("#D68910", "NEEDS ADDITIONAL INFORMATION", "ACTION REQUIRED"),
             }
-            colour, label, icon = status_map.get(rec.citizen_status, ("#555", rec.citizen_status, "ℹ️"))
-            applicant_safe = html.escape(rec.applicant_name)
-            st.markdown(f"""
-            <div style="background:white; border-left:8px solid {colour}; padding:16px 20px;
-                        border-radius:8px; box-shadow:0 1px 4px rgba(0,0,0,.12); margin-top:12px;">
-              <div style="font-size:13px; color:#666;">
-                Reference No: {rec.ref_no} &nbsp;|&nbsp; Scheme: {html.escape(rec.scheme_name)} &nbsp;|&nbsp; {rec.submitted_at}
-              </div>
-              <div style="font-size:22px; font-weight:700; color:{colour}; margin-top:6px;">{label}</div>
-              <div style="font-size:15px; color:#1A1A2E; margin-top:4px;">Applicant: {applicant_safe}</div>
-            </div>
-            """, unsafe_allow_html=True)
+                colour, label, icon = status_map.get(rec.citizen_status, ("#555", rec.citizen_status, "ℹ️"))
+                applicant_safe = html.escape(rec.applicant_name)
+                st.markdown(f"""
+                <div style="background:white; border-left:8px solid {colour}; padding:16px 20px;
+                            border-radius:8px; box-shadow:0 1px 4px rgba(0,0,0,.12); margin-top:12px;">
+                <div style="font-size:13px; color:#666;">
+                    Reference No: {rec.ref_no} &nbsp;|&nbsp; Scheme: {html.escape(rec.scheme_name)} &nbsp;|&nbsp; {rec.submitted_at}
+                </div>
+                <div style="font-size:22px; font-weight:700; color:{colour}; margin-top:6px;">{label}</div>
+                <div style="font-size:15px; color:#1A1A2E; margin-top:4px;">Applicant: {applicant_safe}</div>
+                </div>
+                """, unsafe_allow_html=True)
 
-            if rec.officer_remarks:
-                st.info(f"**Officer Instructions ({rec.decided_by or 'Officer'}):** {rec.officer_remarks}")
-            else:
-                st.info(f"**AI Pre-Check Guidance:** {rec.ai_findings.get('citizen_instructions', '')}")
+                if rec.officer_remarks:
+                    st.info(f"**Officer Instructions ({rec.decided_by or 'Officer'}):** {rec.officer_remarks}")
+                else:
+                    st.info(f"**AI Pre-Check Guidance:** {rec.ai_findings.get('citizen_instructions', '')}")
 
-            if rec.timeline:
-                st.markdown("**Application timeline**")
-                for event in rec.timeline:
-                    st.caption(f"{event.get('timestamp', '')} — **{event.get('event', '')}**: {event.get('details', '')}")
+                if rec.timeline:
+                    st.markdown("**Application timeline**")
+                    for event in rec.timeline:
+                        st.caption(f"{event.get('timestamp', '')} — **{event.get('event', '')}**: {event.get('details', '')}")
 
-            if rec.citizen_status == "NEEDS_INFO":
-                st.markdown("### Respond to officer request")
-                citizen_notes = st.text_area(
-                    "Explanation or correction",
-                    key=f"resubmit_notes_{rec.ref_no}",
-                    placeholder="Describe the information or document you are providing.",
+                if rec.citizen_status == "NEEDS_INFO":
+                    st.markdown("### Respond to officer request")
+                    citizen_notes = st.text_area(
+                        "Explanation or correction",
+                        key=f"resubmit_notes_{rec.ref_no}",
+                        placeholder="Describe the information or document you are providing.",
                 )
-                resubmitted_uploads = st.file_uploader(
-                    "Upload requested documents",
-                    type=["pdf", "png", "jpg", "jpeg", "txt"],
-                    accept_multiple_files=True,
-                    key=f"resubmit_docs_{rec.ref_no}",
+                    resubmitted_uploads = st.file_uploader(
+                        "Upload requested documents",
+                        type=["pdf", "png", "jpg", "jpeg", "txt"],
+                        accept_multiple_files=True,
+                        key=f"resubmit_docs_{rec.ref_no}",
                 )
-                resubmit_confirmed = st.checkbox(
-                    "I confirm this response includes the requested information.",
-                    key=f"resubmit_confirm_{rec.ref_no}",
+                    resubmit_confirmed = st.checkbox(
+                        "I confirm this response includes the requested information.",
+                        key=f"resubmit_confirm_{rec.ref_no}",
                 )
-                if st.button("Confirm and resubmit", key=f"resubmit_{rec.ref_no}"):
-                    if not resubmit_confirmed:
-                        st.error("Please confirm the resubmission.")
-                    else:
-                        refs = [
-                            save_application_document(
-                                STORE_PATH,
-                                rec.ref_no,
-                                "clarification",
-                                uploaded.name,
-                                uploaded.getvalue(),
-                            )
-                            for uploaded in (resubmitted_uploads or [])
-                        ]
-                        if resubmit_application(
-                            rec.ref_no,
-                            STORE_PATH,
-                            citizen_notes,
-                            refs,
-                        ):
-                            st.success("Response submitted. Your application is back in the officer review queue.")
-                            st.rerun()
+                    if st.button("Confirm and resubmit", key=f"resubmit_{rec.ref_no}"):
+                        if not resubmit_confirmed:
+                            st.error("Please confirm the resubmission.")
                         else:
-                            st.error("This application could not be resubmitted.")
+                            refs = [
+                                save_application_document(
+                                    STORE_PATH,
+                                    rec.ref_no,
+                                    "clarification",
+                                    uploaded.name,
+                                    uploaded.getvalue(),
+                            )
+                                for uploaded in (resubmitted_uploads or [])
+                        ]
+                            if resubmit_application(
+                                rec.ref_no,
+                                STORE_PATH,
+                                citizen_notes,
+                                refs,
+                            ):
+                                st.success("Response submitted. Your application is back in the officer review queue.")
+                                st.rerun()
+                            else:
+                                st.error("This application could not be resubmitted.")
 
-            checks = [VerificationCheck(**c) for c in rec.engine_decision.get("checks", [])]
-            stored_decision = Decision(
-                status=rec.citizen_status,
-                reasons=rec.engine_decision.get("reasons", []),
-                checks=checks,
-            )
-            receipt_txt = generate_receipt_text(
-                ref_no=rec.ref_no,
-                timestamp=rec.decided_at or rec.submitted_at,
-                applicant_name=rec.applicant_name,
-                decision=stored_decision,
-                source=rec.source,
-            )
-            st.download_button(
-                "Download Status Receipt",
-                data=receipt_txt,
-                file_name=f"{rec.ref_no}_status_receipt.txt",
-                mime="text/plain",
-            )
+                checks = [VerificationCheck(**c) for c in rec.engine_decision.get("checks", [])]
+                stored_decision = Decision(
+                    status=rec.citizen_status,
+                    reasons=rec.engine_decision.get("reasons", []),
+                    checks=checks,
+                )
+                receipt_txt = generate_receipt_text(
+                    ref_no=rec.ref_no,
+                    timestamp=rec.decided_at or rec.submitted_at,
+                    applicant_name=rec.applicant_name,
+                    decision=stored_decision,
+                    source=rec.source,
+                )
+                st.download_button(
+                    "Download Status Receipt",
+                    data=receipt_txt,
+                    file_name=f"{rec.ref_no}_status_receipt.txt",
+                    mime="text/plain",
+                )
+
+elif active_tab == "Officer Portal":
+    show_officer_dashboard(STORE_PATH)
+
+
 
 st.markdown("---")
 st.caption(

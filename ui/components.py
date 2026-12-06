@@ -13,6 +13,7 @@ from __future__ import annotations
 import html
 import re
 from datetime import datetime
+from turtle import st
 from typing import Any, Callable, Iterable, Optional, Sequence
 
 from ui.theme import TEXT_SCALES
@@ -488,7 +489,11 @@ def render_scheme_catalogue(schemes: Sequence[Any], query: str = "", key: str = 
 
     cats = ["All categories"] + sorted({s["category"] for s in items})
     with _container("cat_filter"):
-        chosen = st.radio("Category", cats, horizontal=True, key=f"{key}_category", label_visibility="collapsed")
+        chosen = st.selectbox(
+        "Choose Department",
+        cats,
+        key=f"{key}_category",
+    )
 
     q = query.strip().lower()
     shown = [s for s in items
@@ -603,7 +608,15 @@ def render_login(*, error: str = "", key: str = "officer_login") -> dict[str, An
             if error:
                 st.error(error)
             _md('<div class="go-secure-note">Authorised use only. Do not share your credentials. Sessions end when you sign out.</div>')
-            out["back"] = st.button("Return to Citizen Portal", key=f"{key}_back", use_container_width=True)
+            def return_to_citizen():
+                st.session_state["active_tab"] = "Citizen Portal"
+
+            out["back"] = st.button(
+    "Return to Citizen Portal",
+    key=f"{key}_back",
+    use_container_width=True,
+    on_click=return_to_citizen,
+)
     out.update(submitted=submitted, officer_id=officer_id.strip(), passcode=passcode)
     return out
 

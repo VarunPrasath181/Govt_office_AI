@@ -25,10 +25,6 @@ def show_officer_dashboard(store_path):
     if not st.session_state.officer_authenticated:
         login = render_login(key="officer_login")
 
-        if login["back"]:
-            st.session_state.active_tab = "Citizen Portal"
-            st.rerun()
-
         if login["submitted"]:
             if login["officer_id"] and login["passcode"] == expected_passcode:
                 st.session_state.officer_authenticated = True
