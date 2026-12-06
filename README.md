@@ -5,7 +5,7 @@ An AI-powered government services portal that helps citizens apply for governmen
 ## ✨ Features
 
 ### Citizen Portal
-- Browse available government schemes and services.
+- Browse government schemes and services.
 - Submit applications and supporting documents.
 - Extract relevant information from uploaded documents.
 - Receive AI-assisted application assessments.
@@ -19,18 +19,19 @@ An AI-powered government services portal that helps citizens apply for governmen
 - Perform cross-document name consistency checks.
 - Evaluate scheme eligibility.
 - Generate recommendations: Approve, Reject, or Needs More Information.
-- Provide a deterministic fallback when the AI service is unavailable.
+- Provide deterministic fallback when AI services are unavailable.
 
 ### Officer Dashboard
 - View and manage submitted applications.
 - Review AI-generated verification results.
 - Approve, reject, or request additional information.
 - Track application statuses and review history.
-- View application statistics and export application data.
+- View application statistics.
+- Export application data.
 
 ### Voice Support
-- Convert audio into text using local Faster-Whisper.
-- Optionally use the OpenAI Whisper API.
+- Local speech-to-text using Faster-Whisper.
+- Optional OpenAI Whisper API support.
 
 ---
 
@@ -38,11 +39,11 @@ An AI-powered government services portal that helps citizens apply for governmen
 
 | Technology | Purpose |
 |---|---|
-| Ollama System One (`d1:3b`) | Primary AI application verification and decision engine |
-| Ollama `nomic-embed-text` | Generates embeddings for guideline retrieval |
-| ChromaDB | Vector database for storing and retrieving guideline sections |
-| Gemini API | Alternative cloud LLM provider |
-| OpenAI-compatible API | Alternative cloud LLM provider |
+| Ollama System One (`d1:3b`) | Primary AI verification and decision engine |
+| Ollama `nomic-embed-text` | Generates embeddings for scheme guideline retrieval |
+| ChromaDB | Vector database for guideline retrieval |
+| Gemini API | Alternative cloud AI provider |
+| OpenAI-compatible API | Alternative cloud AI provider |
 | Faster-Whisper (`base`) | Local speech-to-text |
 | OpenAI Whisper (`whisper-1`) | Optional cloud speech-to-text |
 | RapidOCR | OCR for scanned PDFs and document images |
@@ -50,34 +51,29 @@ An AI-powered government services portal that helps citizens apply for governmen
 
 ### RAG Architecture
 
-The application uses Retrieval-Augmented Generation to answer questions and assess applications using scheme guideline documents.
-
 1. Scheme guidelines are stored as Markdown files in `knowledge/`.
-2. The guideline loader divides documents into individual sections.
+2. The guideline loader divides documents into sections.
 3. Ollama's `nomic-embed-text` generates embeddings.
-4. ChromaDB stores the guideline sections and their embeddings.
-5. Relevant sections are retrieved for each query.
-6. The AI engine uses the retrieved sections to assess the application or answer questions.
+4. ChromaDB stores guideline sections and embeddings.
+5. The retriever fetches the top 3 relevant sections.
+6. The AI engine uses retrieved guideline information to assess applications and answer questions.
 
-The retriever uses the top 3 relevant guideline sections.
-
-If Ollama embeddings are unavailable, the application uses a deterministic hash-based embedding fallback.
+A deterministic hash-based embedding fallback is available when Ollama embeddings are unavailable.
 
 ### Primary Decision Engine
 
-The default configuration uses **Ollama System One with `d1:3b`**.
+The default configuration uses Ollama System One with `d1:3b`.
 
-It evaluates five dimensions:
+It evaluates:
+1. Document completeness.
+2. Document validity.
+3. Cross-document name consistency.
+4. Scheme eligibility.
+5. Final recommendation.
 
-1. Document completeness
-2. Document validity and expiry
-3. Cross-document name consistency
-4. Scheme eligibility
-5. Final recommendation
+Deterministic guardrails prevent certain failing document or eligibility checks from being overridden by AI recommendations. If the AI service is unavailable, deterministic evaluation can be used as a fallback.
 
-A deterministic rule-based guardrail prevents an AI recommendation from overriding certain failing eligibility or document checks. If the AI service is unavailable, the application can fall back to deterministic evaluation.
-
-**Note:** AI recommendations support the application review process. The officer dashboard provides the human review and final decision workflow.
+Final administrative decisions remain with the officer.
 
 ---
 
@@ -95,14 +91,14 @@ A deterministic rule-based guardrail prevents an AI recommendation from overridi
 | pypdf | PDF text extraction |
 | pypdfium2 | PDF rendering for OCR |
 | RapidOCR | Optical Character Recognition |
-| pytesseract | Optional Tesseract OCR integration |
+| pytesseract | Optional Tesseract integration |
 | Pillow | Image processing |
 | Faster-Whisper | Local speech recognition |
-| SoundFile | Audio file processing |
-| python-dateutil | Date handling |
+| OpenAI | Cloud API integration |
+| python-dotenv | Environment variable configuration |
 | Requests | HTTP requests |
 | Pytest | Automated testing |
-| ReportLab | Sample PDF generation for tests |
+| ReportLab | Synthetic PDF generation for tests |
 
 ---
 
@@ -110,11 +106,10 @@ A deterministic rule-based guardrail prevents an AI recommendation from overridi
 
 Before installing the project, make sure you have:
 
-- Windows 10/11 or another supported operating system.
-- Python 3.12.
-- Git.
-- Ollama installed for the default local AI configuration.
-- Internet access for downloading dependencies and models.
+- Python 3.12
+- Git
+- Ollama installed for the default local AI configuration
+- Internet access to install dependencies and download models
 
 ---
 
@@ -129,118 +124,76 @@ cd Govt_office_AI
 
 ### 2. Create a virtual environment
 
-For Python 3.12:
-
-```bash
+```powershell
 py -3.12 -m venv .venv
 ```
 
 ### 3. Activate the virtual environment
 
-Windows PowerShell:
-
 ```powershell
 .venv\Scripts\Activate.ps1
 ```
 
-If activation is blocked, use:
-
-```powershell
-.venv\Scripts\activate.bat
-```
-
-To bypass policies for one session (Testing):
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\.venv\Scripts\Activate.ps1
-```
-
 ### 4. Upgrade pip
 
-```bash
+```powershell
 python -m pip install --upgrade pip
 ```
 
-### 5. Install the main dependencies
+### 5. Install main dependencies
 
-```bash
-python -m pip install -r requirements.txt
+```powershell
+pip install -r requirements.txt
 ```
 
-### 6. Install OCR dependencies
+### 6. Install OCR and testing dependencies
 
-OCR dependencies are maintained separately.
-
-```bash
-python -m pip install -r requirements-ocr.txt
+```powershell
+pip install -r requirements-ocr.txt
 ```
 
-This installs additional packages for scanned PDF and image processing.
+This installs additional packages for scanned PDF and image processing, as well as testing utilities.
 
-**Optional:** Tesseract OCR requires the separate Tesseract application to be installed on the computer. RapidOCR is the alternative OCR engine.
-
-### 7. Install optional OpenAI API support
-
-If you want to use the OpenAI-compatible chat or Whisper API provider, install:
-
-```bash
-python -m pip install openai
-```
+**Optional:** Tesseract OCR requires the separate Tesseract application to be installed on your computer.
 
 ---
 
-## 🤖 Ollama Setup
+## ⚙️ Environment Configuration
 
-The default configuration uses Ollama.
+The project uses `.env` to configure the AI provider, model, API key, Ollama endpoint, and officer demo passcode.
 
-### 1. Install Ollama
+### 1. Create your `.env` file
 
-Download and install Ollama from:
-
-https://ollama.com/
-
-### 2. Download the AI model
-
-```bash
-ollama pull d1:3b
+```powershell
+Copy-Item .env.example .env
 ```
 
-### 3. Download the embedding model
+### 2. Configure your settings
 
-```bash
-ollama pull nomic-embed-text
+Open `.env` and update the values:
+
+```env
+LLM_PROVIDER=systemone
+LLM_MODEL=d1:3b
+LLM_API_KEY=your-api-key-here
+OLLAMA_BASE_URL=http://localhost:11434
+
+OFFICER_PASSCODE=govt2026
 ```
 
-### 4. Make sure Ollama is running
+### 3. Configuration variables
 
-The default Ollama address is:
+| Variable | Purpose |
+|---|---|
+| `LLM_PROVIDER` | Selects the AI provider |
+| `LLM_MODEL` | Selects the AI model |
+| `LLM_API_KEY` | API key for supported cloud providers |
+| `OLLAMA_BASE_URL` | Local Ollama server address |
+| `OFFICER_PASSCODE` | Officer demonstration login passcode |
 
-```text
-http://localhost:11434
-```
+The default AI provider is `systemone`, using the `d1:3b` model.
 
-The System One configuration requires an Ollama runtime that supports the `/v1/systemone` endpoint.
-
----
-
-## ⚙️ AI Configuration
-
-The application reads its configuration from environment variables.
-
-| Variable | Default | Description |
-|---|---|---|
-| `LLM_PROVIDER` | `systemone` | Selects the AI provider |
-| `LLM_MODEL` | `d1:3b` | Selects the model |
-| `LLM_API_KEY` | Empty | API key for supported cloud providers |
-| `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama server address |
-
-### Default local configuration
-
-No cloud API key is required for the default local configuration.
-
-### Alternative providers
-
-Supported provider values:
+### Supported AI providers
 
 - `systemone`
 - `ollama`
@@ -248,67 +201,99 @@ Supported provider values:
 - `openai_compatible`
 - `mock`
 
-For example, to select Gemini in Windows PowerShell:
+Cloud providers require your own API key.
+
+**Security:** Never commit your `.env` file or real API keys to GitHub. The `.env.example` file is a configuration template and is safe to share.
+
+---
+
+## 🤖 Ollama Setup
+
+### 1. Install Ollama
+
+Download it from:
+
+https://ollama.com/
+
+### 2. Download the System One model
 
 ```powershell
-$env:LLM_PROVIDER = "gemini"
-$env:LLM_MODEL = "gemini-3.5-flash-lite"
-$env:LLM_API_KEY = "your-api-key"
+ollama pull d1:3b
 ```
 
-For an OpenAI-compatible provider:
+### 3. Download the embedding model
 
 ```powershell
-$env:LLM_PROVIDER = "openai_compatible"
-$env:LLM_MODEL = "gpt-4o-mini"
-$env:LLM_API_KEY = "your-api-key"
+ollama pull nomic-embed-text
 ```
 
-These are session environment variables. Set them again in a new terminal session if needed.
+### 4. Check the Ollama endpoint
 
-**Security:** Never commit real API keys or passwords to GitHub. Use your own API key when configuring a cloud provider.
+The default endpoint is:
+
+```text
+http://localhost:11434
+```
+
+System One requires an Ollama runtime that supports the `/v1/systemone` endpoint.
+
+---
+
+## 🔐 Officer Dashboard Login
+
+The Officer Dashboard uses an Officer ID and a passcode.
+
+| Login field | Demo configuration |
+|---|---|
+| Officer ID | Enter any non-empty ID, for example `OFFICER001` |
+| Passcode | `govt2026` |
+
+**Important:**
+- There is no predefined fixed officer username in the current login logic.
+- The entered Officer ID is recorded with officer decisions.
+- The passcode is read from `OFFICER_PASSCODE` in `.env`.
+- If that environment variable is absent, the code uses `govt2026` as its fallback.
+- This is demonstration authentication only, not production-grade authentication.
 
 ---
 
 ## ▶️ Running the Application
 
-After installing the dependencies and configuring Ollama:
+After installing dependencies and configuring Ollama:
 
-```bash
+```powershell
 streamlit run app.py
 ```
 
-Streamlit will provide a local URL, usually:
+Open the local Streamlit URL:
 
 ```text
 http://localhost:8501
 ```
 
-Open the URL in your browser to use the application.
-
 ---
 
 ## 🧪 Running Tests
 
-Run the automated test suite:
+Run the automated tests:
 
-```bash
+```powershell
 python -m pytest tests -q
 ```
 
 To run the core tests without the separate voice test module:
 
-```bash
+```powershell
 python -m pytest tests -q --ignore=tests/test_voice.py
 ```
 
-Sample documents can be generated using:
+Generate synthetic sample documents:
 
-```bash
+```powershell
 python tests/make_samples.py
 ```
 
-The generated documents are synthetic test samples for development and demonstration. They are not valid government-issued documents.
+The generated documents are for testing and demonstration only. They are not valid government-issued documents.
 
 ---
 
@@ -318,11 +303,13 @@ The generated documents are synthetic test samples for development and demonstra
 Govt_office_AI/
 │
 ├── app.py
+├── ui.py
 ├── apply_page.py
-├── officer_dashboard.py
+├── run_app.ps1
 │
 ├── backend/
 │   ├── ai_processor.py
+│   ├── audit.py
 │   ├── config.py
 │   ├── digilocker.py
 │   ├── engine.py
@@ -331,28 +318,40 @@ Govt_office_AI/
 │   ├── rag.py
 │   ├── rules.py
 │   ├── schemes.py
-│   └── voice.py
+│   ├── store.py
+│   ├── voice.py
+│   └── voice_assistant.py
 │
 ├── views/
-│   └── citizen_portal.py
+│   ├── citizen_portal.py
+│   └── officer_dashboard.py
 │
 ├── ui/
 │   ├── components.py
 │   └── theme.py
 │
 ├── knowledge/
-│   └── Scheme guideline Markdown files
+│   ├── scholarship_guidelines.md
+│   ├── pension_guidelines.md
+│   └── schemes/
+│       └── [scheme guideline folders]
+│
+├── assets/
+│   └── images/
 │
 ├── tests/
 │   ├── make_samples.py
-│   └── Test modules
+│   ├── test_backend.py
+│   ├── test_extractor.py
+│   ├── test_voice.py
+│   └── samples/
 │
+├── .env.example
+├── .gitignore
 ├── requirements.txt
-├── requirements_ocs.txt
+├── requirements-ocr.txt
 └── README.md
 ```
-
-Additional folders and modules may exist in the repository.
 
 ---
 
@@ -365,7 +364,7 @@ Additional folders and modules may exist in the repository.
 5. The RAG retriever fetches relevant guideline sections.
 6. The AI verification engine evaluates the application.
 7. Deterministic guardrails check the recommendation.
-8. The citizen receives the assessment and can track the application.
+8. The citizen can track the application.
 9. An officer reviews the application and records the final decision.
 
 ---
@@ -375,15 +374,23 @@ Additional folders and modules may exist in the repository.
 - The default AI provider is local Ollama System One.
 - Cloud AI providers require the user's own API key.
 - OCR dependencies are installed separately.
-- Tesseract is optional; RapidOCR is also supported.
+- Tesseract is optional.
 - The application includes deterministic fallback logic.
-- Scheme guideline documents should be checked for authenticity and current validity before being treated as official policy.
+- Scheme guidelines should be checked for authenticity and current validity before being treated as official policy.
 - AI-generated recommendations should be reviewed by an authorised officer before a final administrative decision.
+- The officer login is intended for demonstration purposes only.
 
 ---
 
-## 👥 Team
+## 👥 Team Members
 
-Developed as a team project for a hackathon under the **Automation** track.
+This project was developed by a team of four contributors for a hackathon under the **Automation** track.
 
-The project combines AI-assisted document processing, scheme guideline retrieval, application verification, and government service workflow automation.
+| GitHub Username | Contributor |
+|---|---|
+| [@VarunPrasath181](https://github.com/VarunPrasath181) | M. Varun Prasath |
+| [@RocketBuddyBro](https://github.com/RocketBuddyBro) | RocketBuddyBro |
+| [@Harish-kae](https://github.com/Harish-kae) | EMINENCE |
+| [@Fir3TK](https://github.com/Fir3TK) | firetk |
+
+**Project:** Govt Office AI — AI-powered government service automation.
