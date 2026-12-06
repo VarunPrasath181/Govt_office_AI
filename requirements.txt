@@ -37,3 +37,4 @@ plotly==5.18.0
 chromadb==1.5.9
 faster-whisper
 openai==1.38.0
+python-dotenv==1.2.4

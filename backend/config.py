@@ -2,7 +2,8 @@
 
 from dataclasses import dataclass
 import os
-
+from dotenv import load_dotenv
+load_dotenv()
 DEFAULT_SYSTEMONE_MODEL = "d1:3b"
 DEFAULT_OLLAMA_MODEL = "d1:3b"
 
