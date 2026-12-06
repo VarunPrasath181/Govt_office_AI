@@ -19,7 +19,7 @@ from ui.components import (
 # TAB 2: OFFICER DASHBOARD (Authenticated)
 # ==============================================================================
 def show_officer_dashboard(store_path):
-    st.subheader("Step 5-6: Officer Dashboard & Scheme Admin")
+    st.subheader("Officer Dashboard & Scheme Admin")
     expected_passcode = os.getenv("OFFICER_PASSCODE", "govt2026")
 
     if not st.session_state.officer_authenticated:
