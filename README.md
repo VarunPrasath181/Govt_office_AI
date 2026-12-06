@@ -149,6 +149,12 @@ If activation is blocked, use:
 .venv\Scripts\activate.bat
 ```
 
+To bypass policies for one session (Testing):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\.venv\Scripts\Activate.ps1
+```
+
 ### 4. Upgrade pip
 
 ```bash
@@ -158,7 +164,7 @@ python -m pip install --upgrade pip
 ### 5. Install the main dependencies
 
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 ### 6. Install OCR dependencies
