@@ -236,12 +236,46 @@ def _call_ollama(prompt: str, config: LLMConfig) -> dict:
 
 
 def _call_cloud_placeholder(prompt: str, config: LLMConfig) -> dict:
-    """Placeholder for BYOK cloud endpoints (Typesafe Jev / Gemini / OpenAI-compatible)."""
+    """Call BYOK cloud endpoints (Gemini REST API or OpenAI-compatible)."""
     if not config.api_key or config.api_key == "your-api-key-here":
         raise RuntimeError("Cloud LLM API key placeholder is not configured.")
-    raise NotImplementedError(
-        f"Cloud provider '{config.provider}' hook is ready; wire HTTP call with LLM_API_KEY."
-    )
+    if config.provider == "gemini":
+        model_id = config.model if "gemini" in config.model.lower() else "gemini-3.5-flash-lite"
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model_id}:generateContent?key={config.api_key}"
+        )
+        body = json.dumps({
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "temperature": 0.1,
+                "responseMimeType": "application/json",
+            },
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=config.timeout_seconds) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        text = data["candidates"][0]["content"]["parts"][0]["text"]
+        return json.loads(text)
+
+    if config.provider == "openai_compatible":
+        from openai import OpenAI
+
+        client = OpenAI(api_key=config.api_key)
+        resp = client.chat.completions.create(
+            model=config.model or "gpt-4o-mini",
+            messages=[{"role": "user", "content": prompt}],
+            response_format={"type": "json_object"},
+            temperature=0.1,
+        )
+        return json.loads(resp.choices[0].message.content or "{}")
+
+    raise NotImplementedError(f"Unsupported cloud provider '{config.provider}'.")
 
 
 def _deterministic_fallback(

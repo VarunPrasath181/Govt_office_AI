@@ -35,3 +35,5 @@ watchdog==7.1.1
 websockets==17.4
 plotly==5.18.0
 chromadb==0.4.20
+faster-whisper
+plotly
